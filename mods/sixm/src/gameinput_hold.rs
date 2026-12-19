@@ -235,11 +235,11 @@ mod win {
     const SLOT_RELEASE: usize = 2;
     const SLOT_GAMEPAD_STATE: usize = 22;
 
-    type Create = unsafe extern "system" fn(*mut *mut c_void) -> i32;
+    type Create = unsafe extern "win64" fn(*mut *mut c_void) -> i32;
     type CurrentReading =
-        unsafe extern "system" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> i32;
-    type Release = unsafe extern "system" fn(*mut c_void) -> u32;
-    type GetState = unsafe extern "system" fn(*mut c_void, *mut GamepadState) -> bool;
+        unsafe extern "win64" fn(*mut c_void, u32, *mut c_void, *mut *mut c_void) -> i32;
+    type Release = unsafe extern "win64" fn(*mut c_void) -> u32;
+    type GetState = unsafe extern "win64" fn(*mut c_void, *mut GamepadState) -> bool;
 
     #[derive(Default)]
     struct State {
@@ -270,7 +270,7 @@ mod win {
     }
 
     /// The reading's GetGamepadState, as the game calls it.
-    unsafe extern "system" fn held_state(reading: *mut c_void, out: *mut GamepadState) -> bool {
+    unsafe extern "win64" fn held_state(reading: *mut c_void, out: *mut GamepadState) -> bool {
         let real = REAL.load(Ordering::Acquire);
         if real == 0 {
             return false;

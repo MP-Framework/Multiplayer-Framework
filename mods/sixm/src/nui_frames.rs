@@ -5,7 +5,11 @@ use sixm_egui::egui;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+#[cfg(windows)]
 pub(crate) use crate::nui_browser::STAGE_VIEW;
+/// The stage's view name (`sixm-nui-host`'s wire): no browser helper on Linux yet.
+#[cfg(not(windows))]
+pub(crate) const STAGE_VIEW: &str = "#stage";
 
 pub struct Shot {
     pub generation: u64,

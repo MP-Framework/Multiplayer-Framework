@@ -79,8 +79,8 @@ fn decide(hash: u64, state: impl FnOnce() -> Option<u32>, ours: impl FnOnce() ->
     if hash == n::CLEAR_PED_TASKS_IMMEDIATELY { Do::Gently } else { Do::NotNow }
 }
 
-type Entity = unsafe extern "system" fn(*const u64) -> usize;
-type Component = unsafe extern "system" fn(u32) -> usize;
+type Entity = unsafe extern "win64" fn(*const u64) -> usize;
+type Component = unsafe extern "win64" fn(u32) -> usize;
 static LOOKUPS: OnceLock<Option<(Entity, Component)>> = OnceLock::new();
 
 /// `guid`'s ragdoll state; `None` for a car or an object, or on another build.

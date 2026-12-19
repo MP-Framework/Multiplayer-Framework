@@ -30,8 +30,8 @@ pub(crate) struct Hooked {
     restore: Vec<(usize, Vec<u8>)>,
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn VirtualAlloc(at: *const std::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn FlushInstructionCache(process: isize, at: *const u8, len: usize) -> i32;
 }

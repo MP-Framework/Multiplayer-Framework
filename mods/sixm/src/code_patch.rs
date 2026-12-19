@@ -179,7 +179,7 @@ mod tests {
                 FlushInstructionCache(GetCurrentProcess(), p.cast(), first.len()),
                 0
             );
-            let f: extern "system" fn() -> u32 = std::mem::transmute(p);
+            let f: extern "win64" fn() -> u32 = std::mem::transmute(p);
             assert_eq!(f(), 1);
             replace(p, &first, &second).unwrap();
             assert_eq!(f(), 2);

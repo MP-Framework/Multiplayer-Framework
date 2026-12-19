@@ -35,7 +35,7 @@ const _: () = assert!(size_of::<Pad>() == 28);
 /// whether an earlier device gave this receiver a good one in this pass (the
 /// title's own mark, `r13b`: cleared before the devices, set at +7A4273).
 /// Runs in the title's input update: no waiting, no natives, no panic.
-pub type Merge = extern "system" fn(receiver: usize, pad: *mut Pad, again: bool);
+pub type Merge = extern "win64" fn(receiver: usize, pad: *mut Pad, again: bool);
 
 const IMAGE: &[u8] = b"larp-image-b99f876b74d4a77f.dll\0";
 const SITE_AT: usize = 0x7A_4249;
@@ -55,8 +55,8 @@ const MERGE: usize = 0x40;
 /// The hook's page, 0 before it is in.
 static PAGE: AtomicUsize = AtomicUsize::new(0);
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn RtlAddFunctionTable(table: usize, count: u32, base: usize) -> u8;
@@ -204,7 +204,7 @@ static HIDDEN: AtomicU32 = AtomicU32::new(0);
 /// The one [`Merge`] the hook calls: the wheel's, then the hidden buttons
 /// taken out of every reading, so no device (a pad, or the runner's keyboard
 /// stand-in) gives them to the title.
-extern "system" fn merged(receiver: usize, pad: *mut Pad, again: bool) {
+extern "win64" fn merged(receiver: usize, pad: *mut Pad, again: bool) {
     let wheel = WHEEL.load(Ordering::Acquire);
     if wheel != 0 {
         // SAFETY: a `Merge` given to `set`, which stays while it is stored.
@@ -299,7 +299,7 @@ mod tests {
         0x48, 0x83, 0xC4, 0x68, // add rsp, 68h
         0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0xC3, // pop rdi; pop rsi; pop r12; pop r13; ret
     ];
-    type Update = extern "system" fn(*const Reading, usize, *mut Pad, usize) -> bool;
+    type Update = extern "win64" fn(*const Reading, usize, *mut Pad, usize) -> bool;
 
     #[repr(C)]
     struct Reading {
@@ -307,7 +307,7 @@ mod tests {
         pad: Pad,
         good: bool,
     }
-    extern "system" fn getter(this: *const Reading, out: *mut Pad) -> bool {
+    extern "win64" fn getter(this: *const Reading, out: *mut Pad) -> bool {
         // SAFETY: the test's reading, and the copy on the stand-in's stack.
         unsafe {
             if (*this).good {
@@ -318,7 +318,7 @@ mod tests {
     }
 
     static SEEN: AtomicUsize = AtomicUsize::new(0);
-    extern "system" fn gas(receiver: usize, pad: *mut Pad, again: bool) {
+    extern "win64" fn gas(receiver: usize, pad: *mut Pad, again: bool) {
         SEEN.store(receiver + again as usize, Ordering::SeqCst);
         // SAFETY: the copy on the stand-in's stack.
         unsafe { (*pad).right_trigger = 1.0 };
@@ -387,8 +387,8 @@ mod tests {
         assert!(drained(page, Duration::ZERO), "nobody left inside");
     }
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
+    #[cfg_attr(windows, link(name = "kernel32"))]
+    unsafe extern "win64" {
         fn RtlLookupFunctionEntry(pc: usize, base: *mut usize, history: usize) -> usize;
         fn RtlVirtualUnwind(
             kind: u32,

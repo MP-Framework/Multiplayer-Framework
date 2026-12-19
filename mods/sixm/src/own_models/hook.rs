@@ -385,8 +385,8 @@ struct Work {
     see: Option<Arc<dyn See>>,
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn RtlAddFunctionTable(table: usize, count: u32, base: usize) -> u8;
     fn RtlDeleteFunctionTable(table: usize) -> u8;
@@ -618,7 +618,7 @@ fn complete(page: usize) -> bool {
 }
 
 fn give(page: usize, on: bool) {
-    let f: extern "system" fn(usize, usize) -> usize = look;
+    let f: extern "win64" fn(usize, usize) -> usize = look;
     // SAFETY: the hook's page, which stays for the process.
     unsafe { &*((page + LOOK) as *const AtomicUsize) }.store(if on { f as usize } else { 0 }, Ordering::SeqCst);
 }
@@ -820,7 +820,7 @@ pub(super) fn stop() -> bool {
 
 /// On the title's loading threads, before each buffer's resource is made: 0, or the `init` the
 /// title is handed instead (a grown block).
-extern "system" fn look(buffer: usize, init: usize) -> usize {
+extern "win64" fn look(buffer: usize, init: usize) -> usize {
     // A panic must not reach the title's frames.
     std::panic::catch_unwind(|| one(buffer, init)).unwrap_or_else(|_| {
         REFUSED.fetch_add(1, Ordering::Relaxed);
@@ -1109,7 +1109,7 @@ mod tests {
 
     /// Stands for title+6DC20: the first byte of the memory (or, with none, of the source it
     /// would copy), plus the third and fourth argument, which the hook must bring through.
-    extern "system" fn make(buffer: usize, init: usize, third: usize, fourth: usize) -> usize {
+    extern "win64" fn make(buffer: usize, init: usize, third: usize, fourth: usize) -> usize {
         assert_eq!(buffer % 8, 0);
         // SAFETY: the test's own `init`, or the hook's for a grown block.
         let memory = unsafe { *((init + 0x10) as *const *const u8) };
@@ -1119,7 +1119,7 @@ mod tests {
         usize::from(unsafe { *memory }) + third + fourth
     }
 
-    type Make = extern "system" fn(usize, usize, usize, usize) -> usize;
+    type Make = extern "win64" fn(usize, usize, usize, usize) -> usize;
 
     /// A page with the title's jump at its start and, behind it, the jump's
     /// target: `make` by its address.

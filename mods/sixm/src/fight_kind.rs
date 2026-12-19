@@ -45,10 +45,10 @@ pub(super) fn attack(ped: Guid) -> Option<bool> {
             return None;
         }
         // SAFETY: verified title entries and the current ped under the native lock.
-        let component: extern "system" fn(u32) -> usize =
+        let component: extern "win64" fn(u32) -> usize =
             unsafe { std::mem::transmute(base + 0x4DA10F0) };
         // SAFETY: guarded selector-139 lookup entry, manager checked below.
-        let lookup: extern "system" fn(usize) -> usize =
+        let lookup: extern "win64" fn(usize) -> usize =
             unsafe { std::mem::transmute(base + 0x52F0240) };
         let c = component(handle);
         if c == 0 {

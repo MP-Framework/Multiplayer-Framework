@@ -255,8 +255,8 @@ fn ptr(v: u64) -> Option<usize> {
 }
 
 #[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn ReadProcessMemory(
         process: isize,
         at: *const u8,
@@ -532,7 +532,7 @@ fn read_live(veh: Guid) -> Result<Reading, String> {
         //    What they return must be at least 0x10000 and is then only read,
         //    never called or written.
         let (c17, c10) = unsafe {
-            let resolve: extern "system" fn(*const GuidWords) -> usize =
+            let resolve: extern "win64" fn(*const GuidWords) -> usize =
                 std::mem::transmute(base + RESOLVE_VEH);
             let entity = resolve(&words);
             let is_car = entity >= 0x10000 && rd::<1>(&mem, entity + OFF_ENTITY_TYPE) == Some([2]);
@@ -543,8 +543,8 @@ fn read_live(veh: Guid) -> Result<Reading, String> {
             let Some(id) = id else {
                 return Err("The car could not be found.".to_owned());
             };
-            let get17: extern "system" fn(u32) -> usize = std::mem::transmute(base + GET_C17);
-            let get10: extern "system" fn(u32) -> usize = std::mem::transmute(base + GET_C10);
+            let get17: extern "win64" fn(u32) -> usize = std::mem::transmute(base + GET_C17);
+            let get10: extern "win64" fn(u32) -> usize = std::mem::transmute(base + GET_C10);
             (get17(id), get10(id))
         };
         if c17 < 0x10000 || c10 < 0x10000 {

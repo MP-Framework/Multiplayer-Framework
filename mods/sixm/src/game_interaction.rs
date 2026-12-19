@@ -76,7 +76,7 @@ fn set_words(_m: &Mod, id: i32, text: &CString) -> bool {
         // it ignores an id that is not a live interaction, and copies the
         // words (which outlive the call).
         unsafe {
-            let set_text: extern "system" fn(i32, *const std::ffi::c_char) = std::mem::transmute(base + SET_TEXT.rva);
+            let set_text: extern "win64" fn(i32, *const std::ffi::c_char) = std::mem::transmute(base + SET_TEXT.rva);
             set_text(id, text.as_ptr());
         }
     })

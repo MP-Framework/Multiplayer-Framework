@@ -23,6 +23,18 @@ use larp_mod_api::{Guid, Mod, Vector3, game};
 
 #[cfg(windows)]
 mod own_models;
+#[cfg(not(windows))]
+mod platform;
+/// Own model files need the Windows title hooks; off on Linux for now.
+#[cfg(not(windows))]
+mod own_models {
+    pub(crate) fn keyed_model_support() -> bool { false }
+    pub(crate) fn is_keyed(_: u64) -> bool { false }
+    #[allow(dead_code)]
+    pub(crate) enum ModelFit { Stock, Grown, NotYet }
+    pub(crate) fn fit_model(_: &larp_mod_api::Mod, _: u64, _: bool) -> ModelFit { ModelFit::Stock }
+    pub(crate) fn solid_stock(_: &larp_mod_api::Mod, _: u64) {}
+}
 
 mod anim;
 mod car_keys;
@@ -46,16 +58,60 @@ mod browse;
 mod combat;
 mod protection;
 mod crash;
+#[cfg(windows)]
 mod crash_place;
+/// Crash places come from Windows exception filters; PengVIn has its own crash log.
+#[cfg(not(windows))]
+mod crash_place {
+    pub(super) fn register_code(_: &'static str, _: usize, _: usize) {}
+    pub fn start(_: &larp_mod_api::Mod) {}
+    pub fn set_reports(_: bool) {}
+    pub fn joined() -> Option<String> { None }
+    pub struct Working;
+    impl Working {
+        pub fn now() -> Self { Working }
+    }
+    pub fn stop() {}
+}
 mod slow_time;
 mod crash_cam;
 mod crash_receipt;
 mod fatal;
+#[cfg(windows)]
 mod ending;
+/// How a session ended is read from the Windows process exit; not on Linux yet.
+#[cfg(not(windows))]
+mod ending {
+    pub fn start(_: &larp_mod_api::Mod) {}
+    pub fn set_reports(_: bool) {}
+    pub fn joined(_: std::sync::Arc<larp_net::Farewell>) -> Vec<String> { Vec::new() }
+    pub fn link_lost() {}
+    pub fn left() {}
+    pub fn unhook() {}
+}
 mod recorder;
 mod crashfix;
 mod create_line;
+#[cfg(windows)]
 mod code_patch;
+/// Code patches on Linux: the runner's live patch, else `mprotect` (see `platform`).
+#[cfg(not(windows))]
+mod code_patch {
+    #[derive(Debug, PartialEq, Eq)]
+    pub(super) struct Fault {
+        pub reason: &'static str,
+        pub written: bool,
+    }
+    /// # Safety
+    /// As on Windows: `at` is the title's code holding `expected`.
+    pub(super) unsafe fn replace(at: *mut u8, expected: &[u8], bytes: &[u8]) -> Result<(), Fault> {
+        // SAFETY: the caller's promise.
+        unsafe { crate::platform::patch_code(at as usize, expected, bytes) }.map_err(|reason| Fault {
+            reason,
+            written: reason.starts_with("patched"),
+        })
+    }
+}
 mod native_guards;
 mod limp_guard;
 mod native_task_order;
@@ -155,6 +211,13 @@ mod voice {
     pub fn command(_: &larp_mod_api::Mod, _: Option<&str>, _: Option<&str>) -> Result<String, String> {
         Err("MP Framework voice currently needs Windows.".into())
     }
+    pub fn set_radio_armed(_: bool) {}
+    pub fn set_radio2_armed(_: bool) {}
+    pub fn armed_by(_: &[serde_json::Value]) -> (bool, bool) { (false, false) }
+    pub fn mutes() -> Vec<u32> { Vec::new() }
+    pub fn muted(_: u32) -> bool { false }
+    pub fn set_muted(_: u32, _: bool) {}
+    pub fn talking(_: Option<u32>) -> bool { false }
 }
 mod stats;
 mod low_fps;

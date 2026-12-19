@@ -409,9 +409,9 @@ pub(super) fn install(base: usize, key: u64, info: usize, drawable: usize, piece
     // model info and the archetype are the title's writable memory (checked), read and written
     // only with the native lock held, as the game's own object setup does.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.rva);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.rva);
-        let make: extern "system" fn(usize, u32) -> u8 = std::mem::transmute(base + MAKE_ARCHETYPE.rva);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK.rva);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK.rva);
+        let make: extern "win64" fn(usize, u32) -> u8 = std::mem::transmute(base + MAKE_ARCHETYPE.rva);
         lock(base + NATIVE_LOCK);
         let r = if super::bounds::stock_drawable(base, key) == (info, drawable) {
             locked(base, &mut published, key, generation, info, slot, pieces, make)
@@ -437,7 +437,7 @@ unsafe fn locked(
     info: usize,
     slot: usize,
     pieces: &[Piece],
-    make: extern "system" fn(usize, u32) -> u8,
+    make: extern "win64" fn(usize, u32) -> u8,
 ) -> Result<String, &'static str> {
     let on = read::<usize>(slot).unwrap_or(usize::MAX);
     let arch = read::<usize>(info + 8).unwrap_or(usize::MAX);
@@ -657,7 +657,7 @@ mod tests {
         assert!(matches!(step(&p, 7, 1, 0, 0x200, 0, true), Step::Keep(_)), "physics made without us");
     }
 
-    extern "system" fn makes_nothing(_info: usize, _x: u32) -> u8 {
+    extern "win64" fn makes_nothing(_info: usize, _x: u32) -> u8 {
         0
     }
 

@@ -1805,7 +1805,7 @@ pub fn trigger_nm_ragdoll(m: &Mod, ped: Guid, min_ms: i32, max_ms: i32) -> bool 
         // `GIVE_PED_NM_MESSAGE` in the build-checked title image, `ped_ptr` is a live ped pool
         // item locked under `NATIVE_LOCK`, and `params` is a 16-byte-aligned 0x90-byte
         // `NmRagdollParams` block.
-        let give_nm: unsafe extern "system" fn(usize, *const u8) -> u8 = unsafe { std::mem::transmute(fn_addr) };
+        let give_nm: unsafe extern "win64" fn(usize, *const u8) -> u8 = unsafe { std::mem::transmute(fn_addr) };
         unsafe { give_nm(ped_ptr, params.0.as_ptr()) != 0 }
     })
     .unwrap_or(false)

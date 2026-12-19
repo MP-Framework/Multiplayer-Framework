@@ -35,8 +35,8 @@ struct Region {
     kind: u32,
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn VirtualQuery(at: *const u8, info: *mut [usize; 6], size: usize) -> usize;
     fn ReadProcessMemory(process: isize, at: *const u8, to: *mut u8, size: usize, got: *mut usize) -> i32;
     fn GetModuleHandleA(name: *const u8) -> usize;
@@ -152,10 +152,10 @@ pub fn with_skeleton<T>(ped: Guid, f: impl FnOnce(usize) -> T) -> Option<T> {
     // SAFETY: the code at the functions is this build's; the pool is walked
     // under the lock natives take, and bounded.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
-        let guid_of: extern "system" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
-        let skeleton: extern "system" fn(usize) -> usize = std::mem::transmute(base + SKELETON.0);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        let guid_of: extern "win64" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
+        let skeleton: extern "win64" fn(usize) -> usize = std::mem::transmute(base + SKELETON.0);
         lock(base + NATIVE_LOCK);
         let mut found = None;
         let pool = *((base + POOLS + PEDS * 8) as *const usize);
@@ -186,8 +186,8 @@ pub fn with_skeleton<T>(ped: Guid, f: impl FnOnce(usize) -> T) -> Option<T> {
     }
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     pub(crate) fn VirtualAlloc(at: *const std::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn VirtualProtect(at: *const u8, len: usize, protect: u32, old: *mut u32) -> i32;
     fn FlushInstructionCache(process: isize, at: *const u8, len: usize) -> i32;
@@ -268,9 +268,9 @@ fn all(which: usize, strict: bool) -> Option<Vec<Guid>> {
     // SAFETY: the code at the three functions is this build's; the pool's
     // layout is read under the lock natives take, and bounded.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
-        let guid_of: extern "system" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        let guid_of: extern "win64" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
         lock(base + NATIVE_LOCK);
         let pool = *((base + POOLS + which * 8) as *const usize);
         if pool != 0 {
@@ -305,9 +305,9 @@ pub fn with_item<T>(ped: Guid, f: impl FnOnce(usize) -> T) -> Option<T> {
     // SAFETY: as `with_skeleton`: this build's functions, the pool walked
     // under the lock natives take, and bounded.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
-        let guid_of: extern "system" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        let guid_of: extern "win64" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
         lock(base + NATIVE_LOCK);
         let mut found = None;
         let pool = *((base + POOLS + PEDS * 8) as *const usize);
@@ -342,8 +342,8 @@ pub(crate) fn with_native_lock<T>(f: impl FnOnce(usize) -> T) -> Option<T> {
     let base = title()?;
     // SAFETY: title() verified the lock entry points.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK.0);
         lock(base + NATIVE_LOCK);
         let out = f(base);
         unlock(base + NATIVE_LOCK);
@@ -394,9 +394,9 @@ pub(crate) unsafe fn guid_for_created(kind: CreatedKind, item: usize) -> Option<
     // SAFETY: title() verified the three entry points. The caller guarantees
     // thread and incarnation; the lock protects the active pool and flags.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.0);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.0);
-        let guid_of: extern "system" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK.0);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK.0);
+        let guid_of: extern "win64" fn(usize, *mut u64, u32) = std::mem::transmute(base + GUID_OF.0);
         lock(base + NATIVE_LOCK);
         let out = (|| {
             let pool = (entry as *const usize).read();

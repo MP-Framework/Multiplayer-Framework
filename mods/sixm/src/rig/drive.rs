@@ -251,7 +251,7 @@ pub(super) fn request_result() -> Option<bool> {
     let _settings = SETTINGS.try_lock().ok()?;
     (!REQUEST.load(SeqCst)).then(|| ENABLED.load(SeqCst))
 }
-extern "system" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
+extern "win64" fn merge(receiver: usize, pad: *mut Pad, again: bool) {
     if !ENABLED.load(SeqCst) || pad.is_null() || !pad.is_aligned() {
         return;
     }

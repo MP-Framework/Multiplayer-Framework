@@ -182,11 +182,11 @@ pub(crate) fn post(kind: &Kind, title: &str, line: &str, seconds: Option<f32>) -
         // the record is the title's own, of its type's size, built by its own
         // constructor before any field is written; the strings outlive the calls.
         unsafe {
-            let manager: extern "system" fn() -> usize = std::mem::transmute(base + MANAGER.rva);
-            let allocate: extern "system" fn(u64) -> usize = std::mem::transmute(base + ALLOCATE.rva);
-            let construct: extern "system" fn(usize) -> usize = std::mem::transmute(base + kind.ctor.rva);
-            let set_string: extern "system" fn(usize, *const std::ffi::c_char) = std::mem::transmute(base + SET_STRING.rva);
-            let post: extern "system" fn(usize, u32, usize) -> u32 = std::mem::transmute(base + POST.rva);
+            let manager: extern "win64" fn() -> usize = std::mem::transmute(base + MANAGER.rva);
+            let allocate: extern "win64" fn(u64) -> usize = std::mem::transmute(base + ALLOCATE.rva);
+            let construct: extern "win64" fn(usize) -> usize = std::mem::transmute(base + kind.ctor.rva);
+            let set_string: extern "win64" fn(usize, *const std::ffi::c_char) = std::mem::transmute(base + SET_STRING.rva);
+            let post: extern "win64" fn(usize, u32, usize) -> u32 = std::mem::transmute(base + POST.rva);
             let m = manager();
             if m == 0 {
                 return None;

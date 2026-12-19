@@ -63,8 +63,8 @@ fn starts_a_crash(since: Option<Duration>) -> bool {
     since.is_none_or(|gap| gap >= APART)
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     #[cfg(test)]
@@ -369,7 +369,7 @@ mod tests {
             caller.extend_from_slice(&[0xFF, 0xD0, 0x5F, 0x5E, 0xC3]);
             std::ptr::copy_nonoverlapping(caller.as_ptr(), code, caller.len());
             let call =
-                std::mem::transmute::<*mut u8, extern "system" fn(usize, usize) -> u64>(code);
+                std::mem::transmute::<*mut u8, extern "win64" fn(usize, usize) -> u64>(code);
             let went = call(at, director.as_mut_ptr() as usize);
             VirtualFree(code, 0, 0x8000);
             (went, context.rest[0x34 - 8])

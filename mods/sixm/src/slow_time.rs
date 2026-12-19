@@ -127,8 +127,8 @@ static LAST: Mutex<Option<Instant>> = Mutex::new(None);
 /// One kept off after this long without one starts another hold.
 const APART: Duration = Duration::from_secs(1);
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn VirtualFree(at: *mut u8, len: usize, kind: u32) -> i32;
@@ -614,7 +614,7 @@ mod tests {
             std::ptr::copy_nonoverlapping(caller.as_ptr(), code, caller.len());
             let call = std::mem::transmute::<
                 *mut u8,
-                extern "system" fn(f32, f32, usize, usize) -> u64,
+                extern "win64" fn(f32, f32, usize, usize) -> u64,
             >(code);
             let after = call(xmm0, xmm1, rsi, usize::from(!zero));
             VirtualFree(code, 0, 0x8000);

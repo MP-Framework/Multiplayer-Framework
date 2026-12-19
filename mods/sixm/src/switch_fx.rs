@@ -44,7 +44,7 @@ pub fn sound(name: &str, kind: i32, value: i32) -> bool {
     };
     // SAFETY: the title's function, its entry checked just above, with the
     // arguments its own switch code passes it: a string, two 32-bit values.
-    let post: extern "system" fn(*const std::ffi::c_char, i32, i32) =
+    let post: extern "win64" fn(*const std::ffi::c_char, i32, i32) =
         unsafe { std::mem::transmute(at) };
     crate::sky_cam::with_ready(|| post(name.as_ptr(), kind, value)).is_some()
 }

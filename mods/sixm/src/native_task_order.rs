@@ -6,10 +6,15 @@
 
 use std::sync::{OnceLock, atomic::{AtomicU64, Ordering}};
 use larp_mod_api::{Api, VERSION, natives};
+#[cfg(windows)]
 use windows_sys::Win32::System::{LibraryLoader::GetModuleHandleA, Threading::GetCurrentThreadId};
+/// The title's id for this thread: the lock headers hold it.
+#[cfg(not(windows))]
+#[allow(non_snake_case)]
+unsafe fn GetCurrentThreadId() -> u32 { crate::platform::thread_id() }
 
 type Invoke = extern "C" fn(u64, *const u64, u32, *mut u64) -> bool;
-type LockFn = unsafe extern "system" fn(usize);
+type LockFn = unsafe extern "win64" fn(usize);
 const NATIVE: usize = 0xAAD_44E0;
 const REGISTRY: usize = 0x761_2D90;
 static ORIGINAL: OnceLock<Invoke> = OnceLock::new();
@@ -19,7 +24,10 @@ static GAME: OnceLock<Game> = OnceLock::new();
 struct Game { base: usize, enter: LockFn, leave: LockFn }
 
 fn resolve() -> Option<Game> {
+    #[cfg(windows)]
     let base = unsafe { GetModuleHandleA(c"larp-image-b99f876b74d4a77f.dll".as_ptr().cast()) } as usize;
+    #[cfg(not(windows))]
+    let base = crate::platform::title_base().unwrap_or(0);
     if base == 0 { return None; }
     let signatures: &[(usize, &[u8])] = &[
         (0x4B40, &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53]),
@@ -158,12 +166,12 @@ mod tests {
 
     #[repr(C, align(8))]
     struct MockLock { owner: AtomicU64, reserved: u64, depth: u32, padding: u32 }
-    unsafe extern "system" fn enter(address: usize) {
+    unsafe extern "win64" fn enter(address: usize) {
         let lock = unsafe { &mut *(address as *mut MockLock) };
         lock.owner.store((u64::from(unsafe { GetCurrentThreadId() }) << 32) | 1, Ordering::Release);
         lock.depth += 1;
     }
-    unsafe extern "system" fn leave(address: usize) {
+    unsafe extern "win64" fn leave(address: usize) {
         let lock = unsafe { &mut *(address as *mut MockLock) };
         lock.depth -= 1;
         if lock.depth == 0 { lock.owner.store(0xFFFF_FFFF_0000_0000, Ordering::Release); }

@@ -78,18 +78,18 @@ struct Info {
     modified: i64,
     needs_sync: bool,
 }
-type Told = extern "system" fn(*const Info, *mut c_void) -> u8;
+type Told = extern "win64" fn(*const Info, *mut c_void) -> u8;
 
-type Create = extern "system" fn(This, Handle, *const c_char, *mut Handle) -> Hr;
-type Delete = extern "system" fn(This, Handle, *const c_char, *mut c_void) -> Hr;
-type About = extern "system" fn(This, Handle, *const c_char, *mut c_void, Option<Told>) -> Hr;
-type List = extern "system" fn(This, Handle, *mut c_void, Option<Told>) -> Hr;
-type Update = extern "system" fn(This, Handle, *const c_char, *mut Handle) -> Hr;
-type Close = extern "system" fn(This, Handle);
-type Write = extern "system" fn(This, Handle, *const c_char, *const u8, usize) -> Hr;
-type SubmitAsync = extern "system" fn(This, Handle, *mut Block) -> Hr;
-type SubmitResult = extern "system" fn(This, *mut Block) -> Hr;
-type Query = extern "system" fn(*const u8, *const u8, *mut *const *mut usize) -> Hr;
+type Create = extern "win64" fn(This, Handle, *const c_char, *mut Handle) -> Hr;
+type Delete = extern "win64" fn(This, Handle, *const c_char, *mut c_void) -> Hr;
+type About = extern "win64" fn(This, Handle, *const c_char, *mut c_void, Option<Told>) -> Hr;
+type List = extern "win64" fn(This, Handle, *mut c_void, Option<Told>) -> Hr;
+type Update = extern "win64" fn(This, Handle, *const c_char, *mut Handle) -> Hr;
+type Close = extern "win64" fn(This, Handle);
+type Write = extern "win64" fn(This, Handle, *const c_char, *const u8, usize) -> Hr;
+type SubmitAsync = extern "win64" fn(This, Handle, *mut Block) -> Hr;
+type SubmitResult = extern "win64" fn(This, *mut Block) -> Hr;
+type Query = extern "win64" fn(*const u8, *const u8, *mut *const *mut usize) -> Hr;
 
 /// The runtime's async block: no queue of its own and no callback.
 #[repr(C)]
@@ -273,7 +273,7 @@ fn asked(this: This, provider: Handle, name: *const c_char) -> Option<(Mod, CStr
     Some((m, name.into(), ours))
 }
 
-extern "system" fn create(this: This, provider: Handle, name: *const c_char, out: *mut Handle) -> Hr {
+extern "win64" fn create(this: This, provider: Handle, name: *const c_char, out: *mut Handle) -> Hr {
     let _inside = Inside::now();
     // SAFETY: the slot's own type.
     let real: Create = unsafe { real(CREATE) };
@@ -292,7 +292,7 @@ extern "system" fn create(this: This, provider: Handle, name: *const c_char, out
     hr
 }
 
-extern "system" fn close(this: This, container: Handle) {
+extern "win64" fn close(this: This, container: Handle) {
     let _inside = Inside::now();
     // Before it is free for another.
     if let Some(open) = &mut *lock(&OPEN) {
@@ -303,7 +303,7 @@ extern "system" fn close(this: This, container: Handle) {
     real(this, container);
 }
 
-extern "system" fn close_update(this: This, update: Handle) {
+extern "win64" fn close_update(this: This, update: Handle) {
     let _inside = Inside::now();
     let led = lock(&LED).as_mut().and_then(|l| l.remove(&(update as usize)));
     // SAFETY: as in `create`.
@@ -314,7 +314,7 @@ extern "system" fn close_update(this: This, update: Handle) {
     }
 }
 
-extern "system" fn delete(this: This, provider: Handle, name: *const c_char, block: *mut c_void) -> Hr {
+extern "win64" fn delete(this: This, provider: Handle, name: *const c_char, block: *mut c_void) -> Hr {
     let _inside = Inside::now();
     // SAFETY: as in `create`.
     let real: Delete = unsafe { real(DELETE) };
@@ -330,7 +330,7 @@ struct Asked {
     online: bool,
 }
 
-extern "system" fn tell(info: *const Info, asked: *mut c_void) -> u8 {
+extern "win64" fn tell(info: *const Info, asked: *mut c_void) -> u8 {
     // SAFETY: the runtime passes what it knows and our own context.
     let (mut info, asked) = unsafe { (*info, &*asked.cast::<Asked>()) };
     if !asked.name.is_null() {
@@ -345,7 +345,7 @@ extern "system" fn tell(info: *const Info, asked: *mut c_void) -> u8 {
     (asked.told)(&info, asked.context)
 }
 
-extern "system" fn about(this: This, provider: Handle, name: *const c_char, context: *mut c_void, told: Option<Told>) -> Hr {
+extern "win64" fn about(this: This, provider: Handle, name: *const c_char, context: *mut c_void, told: Option<Told>) -> Hr {
     let _inside = Inside::now();
     // SAFETY: as in `create`.
     let real: About = unsafe { real(ABOUT) };
@@ -358,7 +358,7 @@ extern "system" fn about(this: This, provider: Handle, name: *const c_char, cont
     }
 }
 
-extern "system" fn list(this: This, provider: Handle, context: *mut c_void, told: Option<Told>) -> Hr {
+extern "win64" fn list(this: This, provider: Handle, context: *mut c_void, told: Option<Told>) -> Hr {
     let _inside = Inside::now();
     THIS.store(this as usize, Ordering::Release);
     PROVIDER.store(provider as usize, Ordering::Release);
@@ -372,7 +372,7 @@ extern "system" fn list(this: This, provider: Handle, context: *mut c_void, told
 }
 
 /// A save begins: it is led to whose it is.
-extern "system" fn update(this: This, container: Handle, display: *const c_char, out: *mut Handle) -> Hr {
+extern "win64" fn update(this: This, container: Handle, display: *const c_char, out: *mut Handle) -> Hr {
     let _inside = Inside::now();
     // SAFETY: as in `create`.
     let (real, create, close): (Update, Create, Close) = unsafe { (real(UPDATE), real(CREATE), real(CLOSE)) };
@@ -414,7 +414,7 @@ extern "system" fn update(this: This, container: Handle, display: *const c_char,
     hr
 }
 
-extern "system" fn count(info: *const Info, blobs: *mut c_void) -> u8 {
+extern "win64" fn count(info: *const Info, blobs: *mut c_void) -> u8 {
     // SAFETY: the runtime's answer and our own number.
     unsafe {
         if !(*info).name.is_null() && CStr::from_ptr((*info).name) == OURS {
@@ -864,7 +864,7 @@ mod tests {
 
     #[test]
     fn a_list_is_passed_on_under_the_names_the_title_knows() {
-        extern "system" fn note(info: *const Info, context: *mut c_void) -> u8 {
+        extern "win64" fn note(info: *const Info, context: *mut c_void) -> u8 {
             // SAFETY: the test's own list and strings.
             unsafe { (*context.cast::<Vec<String>>()).push(CStr::from_ptr((*info).name).to_str().unwrap().into()) };
             1

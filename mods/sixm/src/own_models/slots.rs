@@ -64,7 +64,7 @@ pub(super) fn set_loading(slot: Option<(u8, u32)>) {
     LOADING.with(|l| l.set(slot.map_or(NONE, |(kind, at)| u32::from(kind) << 24 | (at & 0x3F_FFFF))));
 }
 
-type Place = extern "system" fn(usize, u32, usize) -> usize;
+type Place = extern "win64" fn(usize, u32, usize) -> usize;
 
 fn run(i: usize, store: usize, slot: u32, resource: usize) -> usize {
     let _flight = Flight::enter(&IN_FLIGHT);
@@ -78,13 +78,13 @@ fn run(i: usize, store: usize, slot: u32, resource: usize) -> usize {
     r
 }
 
-extern "system" fn on_drawable(store: usize, slot: u32, resource: usize) -> usize {
+extern "win64" fn on_drawable(store: usize, slot: u32, resource: usize) -> usize {
     run(0, store, slot, resource)
 }
-extern "system" fn on_fragment(store: usize, slot: u32, resource: usize) -> usize {
+extern "win64" fn on_fragment(store: usize, slot: u32, resource: usize) -> usize {
     run(1, store, slot, resource)
 }
-extern "system" fn on_dictionary(store: usize, slot: u32, resource: usize) -> usize {
+extern "win64" fn on_dictionary(store: usize, slot: u32, resource: usize) -> usize {
     run(2, store, slot, resource)
 }
 
@@ -158,7 +158,7 @@ pub(super) fn slot_of(base: usize, key: u64) -> Option<(u8, u32)> {
         let mut index = [0u32; 8];
         // SAFETY: the code is the expected lookup (checked above); it only reads the store and
         // writes the index into our buffer.
-        let lookup: extern "system" fn(u64, *mut u32, u64) -> usize = unsafe { std::mem::transmute(base + LOOKUP.rva) };
+        let lookup: extern "win64" fn(u64, *mut u32, u64) -> usize = unsafe { std::mem::transmute(base + LOOKUP.rva) };
         let info = lookup(key, index.as_mut_ptr(), 0);
         (info != 0).then_some(info)
     })?;

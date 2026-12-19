@@ -128,7 +128,7 @@ pub(super) fn strip(ped: Guid, may_go: Option<&[u32]>) -> Result<Stripped, Strin
             // above, under the lock `with_drawn_categories` holds; `slice`
             // and `off` outlive the call.
             unsafe {
-                let remove: extern "system" fn(usize, *const Slice, usize, u64) = std::mem::transmute(b + REMOVE);
+                let remove: extern "win64" fn(usize, *const Slice, usize, u64) = std::mem::transmute(b + REMOVE);
                 remove(obj, &slice, 0, FLAGS);
             }
         }

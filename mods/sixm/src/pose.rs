@@ -526,9 +526,9 @@ fn target_of(skeleton: usize) -> Option<Target> {
     TARGETS.read().ok().and_then(|t| t.as_ref()?.get(&skeleton).cloned()).filter(|t| t.at.elapsed().as_millis() <= STALE_MS)
 }
 
-type Compose = extern "system" fn(usize, usize, usize, usize) -> usize;
+type Compose = extern "win64" fn(usize, usize, usize, usize) -> usize;
 
-extern "system" fn hooked(skeleton: usize, b: usize, c: usize, d: usize) -> usize {
+extern "win64" fn hooked(skeleton: usize, b: usize, c: usize, d: usize) -> usize {
     // SAFETY: set before the entry was patched; runs the moved bytes and
     // goes on in the title.
     let compose: Compose = unsafe { std::mem::transmute(TRAMPOLINE.load(Ordering::Acquire)) };
@@ -598,9 +598,9 @@ const DRIVERS_ENTRY: [u8; 19] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
 static DRIVERS_TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static DRIVERS_HOOKED: AtomicBool = AtomicBool::new(false);
 
-extern "system" fn drivers(job: usize) -> usize {
+extern "win64" fn drivers(job: usize) -> usize {
     // SAFETY: set before the entry was patched.
-    let run: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(DRIVERS_TRAMPOLINE.load(Ordering::Acquire)) };
+    let run: extern "win64" fn(usize) -> usize = unsafe { std::mem::transmute(DRIVERS_TRAMPOLINE.load(Ordering::Acquire)) };
     // SAFETY: a job the title is running: its fields as title+0x48B3530 reads them.
     let parts = unsafe {
         let word = |at: usize| *(at as *const usize);

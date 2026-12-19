@@ -715,15 +715,15 @@ mod tests {
     static GATE_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
     static FIRST: AtomicUsize = AtomicUsize::new(0);
     static SECOND: AtomicUsize = AtomicUsize::new(0);
-    extern "system" fn gate_lookup(handle: u32) -> usize {
+    extern "win64" fn gate_lookup(handle: u32) -> usize {
         GATE_LOOKUPS.fetch_add(1, Ordering::SeqCst);
         usize::from(handle & 1 != 0)
     }
-    extern "system" fn first_getter(handle: u32) -> usize {
+    extern "win64" fn first_getter(handle: u32) -> usize {
         FIRST.store(handle as usize, Ordering::SeqCst);
         11
     }
-    extern "system" fn second_getter(handle: u32) -> usize {
+    extern "win64" fn second_getter(handle: u32) -> usize {
         SECOND.store(handle as usize, Ordering::SeqCst);
         22
     }
@@ -737,12 +737,12 @@ mod tests {
         [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8],
         [0; 11],
     ];
-    extern "system" fn collision_lookup(handle: u32) -> usize {
+    extern "win64" fn collision_lookup(handle: u32) -> usize {
         COLLISION_HANDLE.store(handle as usize, Ordering::SeqCst);
         if handle == 0 { 0 } else { COLLISION_FLAGS[(handle - 1) as usize].as_ptr() as usize }
     }
     static MOTION_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
-    extern "system" fn motion_lookup(handle: u32) -> usize {
+    extern "win64" fn motion_lookup(handle: u32) -> usize {
         MOTION_LOOKUPS.fetch_add(1, Ordering::SeqCst);
         // A real call may overwrite every volatile argument register.
         unsafe { std::arch::asm!(
@@ -755,7 +755,7 @@ mod tests {
         ); }
         usize::from(handle & 1 != 0)
     }
-    extern "system" fn later_lookup(handle: u32) -> usize {
+    extern "win64" fn later_lookup(handle: u32) -> usize {
         match handle {
             0 => 0,
             1 => DISABLED.as_ptr() as usize,
@@ -763,8 +763,8 @@ mod tests {
         }
     }
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
+    #[cfg_attr(windows, link(name = "kernel32"))]
+    unsafe extern "win64" {
         fn VirtualAlloc(at: *const c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
         fn VirtualFree(at: *mut u8, size: usize, kind: u32) -> i32;
         fn FlushInstructionCache(process: isize, at: *const u8, len: usize) -> i32;
@@ -805,17 +805,17 @@ mod tests {
             }
         }
         unsafe fn call(&self, a: usize, b: usize) -> u64 {
-            let f: extern "system" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
+            let f: extern "win64" fn(usize, usize) -> u64 = unsafe { std::mem::transmute(self.0) };
             f(a, b)
         }
     }
 
-    extern "system" fn link_place(me: *const usize, out: *mut [u32; 4]) {
+    extern "win64" fn link_place(me: *const usize, out: *mut [u32; 4]) {
         unsafe { out.write([me.add(1).read() as u32, 2, 3, 4]); }
     }
 
     static MODEL: [u8; 0xA2] = [0x20; 0xA2];
-    extern "system" fn model_info(id: u32) -> usize {
+    extern "win64" fn model_info(id: u32) -> usize {
         if id == 0 { 0 } else { MODEL.as_ptr() as usize }
     }
     #[test]
@@ -860,7 +860,7 @@ mod tests {
         }
     }
 
-    extern "system" fn registered(handle: u32) -> u8 {
+    extern "win64" fn registered(handle: u32) -> u8 {
         u8::from(handle != 7)
     }
 
@@ -901,17 +901,17 @@ mod tests {
         assert_eq!(call(&contacts(0, 3), 0), 0, "a count and no list");
     }
 
-    extern "system" fn nap(ms: u32) {
+    extern "win64" fn nap(ms: u32) {
         std::thread::sleep(std::time::Duration::from_millis(u64::from(ms)));
     }
-    extern "system" fn first_call(handle: u32) -> u64 {
+    extern "win64" fn first_call(handle: u32) -> u64 {
         u64::from(handle)
     }
     static INSIDE: AtomicUsize = AtomicUsize::new(0);
     static MOST_INSIDE: AtomicUsize = AtomicUsize::new(0);
     static GIVEN_BACK: AtomicUsize = AtomicUsize::new(0);
     /// What the title does from there: its list given back, if there is one.
-    extern "system" fn empty_contacts(list: *mut usize) {
+    extern "win64" fn empty_contacts(list: *mut usize) {
         MOST_INSIDE.fetch_max(INSIDE.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
         unsafe {
             if list.read_volatile() != 0 {
@@ -933,7 +933,7 @@ mod tests {
         });
         let at = h.0 as usize;
         let run = move |list: usize| {
-            let f: extern "system" fn(usize) = unsafe { std::mem::transmute(at) };
+            let f: extern "win64" fn(usize) = unsafe { std::mem::transmute(at) };
             f(list)
         };
         let mut list = [1usize; 8];
@@ -1017,7 +1017,7 @@ mod tests {
     }
 
     static CONTACT_CALLS: AtomicUsize = AtomicUsize::new(0);
-    extern "system" fn sample_contact(
+    extern "win64" fn sample_contact(
         out: *mut [u32; 4], surface: *const u32, handle: u64, point: *const [u32; 4], mask: u32,
     ) -> u64 {
         CONTACT_CALLS.fetch_add(1, Ordering::SeqCst);
@@ -1050,7 +1050,7 @@ mod tests {
         let h = Harness::new(&wrapper, &valid, &empty, |resume, fail| {
             contact(resume, fail, sample_contact as *const () as usize)
         });
-        let f: extern "system" fn(*mut [u32; 4], *const u32, u64, *const [u32; 4], u32) -> u64 =
+        let f: extern "win64" fn(*mut [u32; 4], *const u32, u64, *const [u32; 4], u32) -> u64 =
             unsafe { std::mem::transmute(h.0) };
         #[repr(align(16))]
         struct Vector([u32; 4]);
@@ -1114,7 +1114,7 @@ mod tests {
             0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5C, 0x41, 0x5D, 0x41, 0x5E, 0x41, 0x5F, 0xC3,
         ];
         let h = Harness::new(&[], &valid, &[0xC3], |resume, _| parts(resume));
-        let f: extern "system" fn(u64, usize, u64, f32, u64) -> u64 = unsafe { std::mem::transmute(h.0) };
+        let f: extern "win64" fn(u64, usize, u64, f32, u64) -> u64 = unsafe { std::mem::transmute(h.0) };
         let mut state = [0usize; 20];
         let mut first = [0usize; 0x11A0 / 8];
         let mut second = [0usize; 0x11A0 / 8];
@@ -1171,7 +1171,7 @@ mod tests {
         ];
         valid.extend_from_slice(&STEER_EXIT);
         let h = Harness::new(&wrapper, &valid, &STEER_EXIT, steer);
-        let f: extern "system" fn(usize, f32) -> u64 = unsafe { std::mem::transmute(h.0) };
+        let f: extern "win64" fn(usize, f32) -> u64 = unsafe { std::mem::transmute(h.0) };
         let mut part = [0usize; 0x1188 / 8];
         part[0x1168 / 8] = 0x12345;
         assert_eq!(f(part.as_ptr() as usize, 1.25), 0);
@@ -1199,7 +1199,7 @@ mod tests {
             motion_entry(resume, motion_lookup as *const () as usize)
         });
         let mut entity = [0u32; 40];
-        let f: extern "system" fn(usize, f32, usize, usize) -> u64 = unsafe { std::mem::transmute(h.0) };
+        let f: extern "win64" fn(usize, f32, usize, usize) -> u64 = unsafe { std::mem::transmute(h.0) };
         for handle in [0x40000, 0x40001, 0x60000, 0x20000, 0] {
             entity[0x9C / 4] = handle;
             MOTION_LOOKUPS.store(0, Ordering::SeqCst);

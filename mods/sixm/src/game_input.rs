@@ -284,13 +284,13 @@ mod win {
     };
 
     type RawInputFn =
-        unsafe extern "system" fn(*mut c_void, u32, *mut c_void, *mut u32, u32) -> u32;
-    type AsyncKeyFn = unsafe extern "system" fn(i32) -> i16;
-    type XInputFn = unsafe extern "system" fn(u32, *mut u8) -> u32;
-    type SetCursorFn = unsafe extern "system" fn(i32, i32) -> i32;
-    type ClipCursorFn = unsafe extern "system" fn(*const RECT) -> i32;
-    type CallProcFn = unsafe extern "system" fn(usize, HWND, u32, usize, isize) -> isize;
-    type KeyboardStateFn = unsafe extern "system" fn(*mut u8) -> i32;
+        unsafe extern "win64" fn(*mut c_void, u32, *mut c_void, *mut u32, u32) -> u32;
+    type AsyncKeyFn = unsafe extern "win64" fn(i32) -> i16;
+    type XInputFn = unsafe extern "win64" fn(u32, *mut u8) -> u32;
+    type SetCursorFn = unsafe extern "win64" fn(i32, i32) -> i32;
+    type ClipCursorFn = unsafe extern "win64" fn(*const RECT) -> i32;
+    type CallProcFn = unsafe extern "win64" fn(usize, HWND, u32, usize, isize) -> isize;
+    type KeyboardStateFn = unsafe extern "win64" fn(*mut u8) -> i32;
 
     const PM_REMOVE: usize = 1;
     const WM_NULL: u32 = 0;
@@ -329,7 +329,7 @@ mod win {
         }
     }
 
-    unsafe extern "system" fn key_state(key: i32) -> i16 {
+    unsafe extern "win64" fn key_state(key: i32) -> i16 {
         let _call = Call::enter();
         // SAFETY: the method as it was.
         let got = unsafe { std::mem::transmute::<usize, AsyncKeyFn>(KEY_STATE.load(Ordering::Acquire))(key) };
@@ -337,7 +337,7 @@ mod win {
         if BLOCKED.load(Ordering::Acquire) { got & 1 } else { got }
     }
 
-    unsafe extern "system" fn keyboard_state(keys: *mut u8) -> i32 {
+    unsafe extern "win64" fn keyboard_state(keys: *mut u8) -> i32 {
         let _call = Call::enter();
         // SAFETY: the method as it was, then the 256 bytes it filled.
         unsafe {
@@ -351,7 +351,7 @@ mod win {
         }
     }
 
-    unsafe extern "system" fn other_async_key(key: i32) -> i16 {
+    unsafe extern "win64" fn other_async_key(key: i32) -> i16 {
         let _call = Call::enter();
         if BLOCKED.load(Ordering::Acquire) {
             return 0;
@@ -493,7 +493,7 @@ mod win {
         *n = Some(match n.take() { Some(was) => format!("{was}\n{line}"), None => line });
     }
 
-    unsafe extern "system" fn call_window_proc(
+    unsafe extern "win64" fn call_window_proc(
         procedure: usize,
         window: HWND,
         message: u32,
@@ -512,7 +512,7 @@ mod win {
         }
     }
 
-    unsafe extern "system" fn raw_input(
+    unsafe extern "win64" fn raw_input(
         input: *mut c_void,
         command: u32,
         data: *mut c_void,
@@ -539,7 +539,7 @@ mod win {
         }
     }
 
-    unsafe extern "system" fn async_key(key: i32) -> i16 {
+    unsafe extern "win64" fn async_key(key: i32) -> i16 {
         let _call = Call::enter();
         if BLOCKED.load(Ordering::Acquire) {
             return 0;
@@ -548,7 +548,7 @@ mod win {
         unsafe { std::mem::transmute::<usize, AsyncKeyFn>(ASYNC_KEY.load(Ordering::Acquire))(key) }
     }
 
-    unsafe extern "system" fn xinput(pad: u32, state: *mut u8) -> u32 {
+    unsafe extern "win64" fn xinput(pad: u32, state: *mut u8) -> u32 {
         let _call = Call::enter();
         // SAFETY: the method as it was; then XINPUT_STATE's gamepad (12 bytes after the packet number) at rest.
         unsafe {
@@ -568,7 +568,7 @@ mod win {
         }
     }
 
-    unsafe extern "system" fn set_cursor(x: i32, y: i32) -> i32 {
+    unsafe extern "win64" fn set_cursor(x: i32, y: i32) -> i32 {
         let _call = Call::enter();
         if BLOCKED.load(Ordering::Acquire) {
             return 1;
@@ -579,7 +579,7 @@ mod win {
         }
     }
 
-    unsafe extern "system" fn clip_cursor(rect: *const RECT) -> i32 {
+    unsafe extern "win64" fn clip_cursor(rect: *const RECT) -> i32 {
         let _call = Call::enter();
         if BLOCKED.load(Ordering::Acquire) {
             // Kept for when the game has the input back.

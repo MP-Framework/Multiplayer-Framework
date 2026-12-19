@@ -11,8 +11,8 @@ const LOCK: usize = 0x4b40;
 const UNLOCK: usize = 0x04d9_dab0;
 const NATIVE_LOCK: usize = 0x0aad_44e0;
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn ReadProcessMemory(process: isize, at: *const u8, to: *mut u8, size: usize, got: *mut usize) -> i32;
 }
 
@@ -106,9 +106,9 @@ fn appearance(car: Guid) -> Option<(u8, Option<u32>)> {
     // Same native lock and Guid-by-reference resolver used by 0x04a82780 /
     // 0x04ab35e0. No logging, callbacks, allocation or suspension under lock.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
-        let resolve: extern "system" fn(*const GuidWords) -> usize = std::mem::transmute(base.checked_add(RESOLVE)?);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
+        let resolve: extern "win64" fn(*const GuidWords) -> usize = std::mem::transmute(base.checked_add(RESOLVE)?);
         let token = base.checked_add(NATIVE_LOCK)?;
         lock(token);
         let entity = resolve(&words);
@@ -141,8 +141,8 @@ pub(super) fn catalog_slot(item: u32) -> Option<u32> {
     { return None; }
     // Only bounded arithmetic and read-only copies under the native lock.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
         let token = base.checked_add(NATIVE_LOCK)?;
         lock(token);
         let result = (|| {
@@ -375,9 +375,9 @@ pub(super) fn inspect_mod_comp(car: Guid) -> Option<ModCompSnapshot> {
     // Same native lock and Guid-by-reference resolver as `appearance`.
     // Zero heap allocation, logging, or callbacks under lock.
     let raw = unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
-        let resolve: extern "system" fn(*const GuidWords) -> usize =
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base.checked_add(LOCK)?);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base.checked_add(UNLOCK)?);
+        let resolve: extern "win64" fn(*const GuidWords) -> usize =
             std::mem::transmute(base.checked_add(RESOLVE)?);
         let token = base.checked_add(NATIVE_LOCK)?;
         lock(token);

@@ -97,8 +97,8 @@ fn flip(call_at: usize, after: usize, stop: usize) -> Vec<u8> {
 const EXECUTE_READWRITE: u32 = 0x40;
 const COMMIT_RESERVE: u32 = 0x3000;
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn Sleep(ms: u32);
     fn VirtualAlloc(at: *const c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn VirtualProtect(at: *const u8, len: usize, protect: u32, old: *mut u32) -> i32;
@@ -535,7 +535,7 @@ mod tests {
             for helper in [0x4E7_1130usize, 0x4EC_6720, 0x4EC_6670, 0x4D9_C130, 0x4B40, 0x4D9_DAB0] {
                 p.add(helper).write(0xC3);
             }
-            extern "system" fn fill(to: *mut u8, with: u8, n: usize) {
+            extern "win64" fn fill(to: *mut u8, with: u8, n: usize) {
                 // SAFETY: as the title's own call of memset asks.
                 unsafe { std::ptr::write_bytes(to, with, n) }
             }
@@ -546,7 +546,7 @@ mod tests {
             });
             let call = |at: usize, a: usize, b: usize| {
                 eprintln!("title+{at:X}");
-                let f: extern "system" fn(usize, usize) -> usize = std::mem::transmute(base + at);
+                let f: extern "win64" fn(usize, usize) -> usize = std::mem::transmute(base + at);
                 f(a, b)
             };
             assert!(clone_context(base));
@@ -593,7 +593,7 @@ mod tests {
 
             // What an object holds: destroyed once.
             static DESTROYED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            extern "system" fn destroy(_: usize, _: u32) {
+            extern "win64" fn destroy(_: usize, _: u32) {
                 DESTROYED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             let table = [0, destroy as *const () as usize];
@@ -611,7 +611,7 @@ mod tests {
                 let bytes = [frame, &jump(base + at)].concat();
                 std::ptr::copy_nonoverlapping(bytes.as_ptr(), code, bytes.len());
                 eprintln!("into title+{at:X}");
-                let f: extern "system" fn(usize) -> usize = std::mem::transmute(code);
+                let f: extern "win64" fn(usize) -> usize = std::mem::transmute(code);
                 f(a)
             };
             // push r15..r12,rsi,rdi,rbp,rbx; sub rsp,48h; mov rax,rcx

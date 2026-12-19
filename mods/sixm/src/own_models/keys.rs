@@ -510,10 +510,10 @@ fn finish(
     result
 }
 
-type Lookup = extern "system" fn(u64, *mut u32, u64) -> usize;
-type Reserve = extern "system" fn(*const u32, *mut u32, usize, u64) -> usize;
-type Allocate = extern "system" fn(usize, *mut u32, usize, u64) -> usize;
-type NewInfo = extern "system" fn(usize, *const usize) -> usize;
+type Lookup = extern "win64" fn(u64, *mut u32, u64) -> usize;
+type Reserve = extern "win64" fn(*const u32, *mut u32, usize, u64) -> usize;
+type Allocate = extern "win64" fn(usize, *mut u32, usize, u64) -> usize;
+type NewInfo = extern "win64" fn(usize, *const usize) -> usize;
 
 struct GameRegistration<'a> {
     route: &'a super::swaps::SlotRoute,

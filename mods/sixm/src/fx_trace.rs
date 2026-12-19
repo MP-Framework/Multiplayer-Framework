@@ -97,14 +97,14 @@ fn rax_jump(to: usize) -> [u8; JUMP] {
 }
 
 /// Where each native call goes while hooked: `index` is the catalog entry's.
-extern "system" fn logged(context: *mut usize, index: usize) {
+extern "win64" fn logged(context: *mut usize, index: usize) {
     if ON.load(Ordering::Relaxed) {
         note(context, index);
     }
     let to = trampolines()[index].load(Ordering::Acquire);
     // SAFETY: the handler's moved entry, then the rest of it, set before its
     // entry jumped here.
-    let handler: extern "system" fn(*mut usize) = unsafe { std::mem::transmute(to) };
+    let handler: extern "win64" fn(*mut usize) = unsafe { std::mem::transmute(to) };
     handler(context);
 }
 

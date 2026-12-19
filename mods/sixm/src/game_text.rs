@@ -103,7 +103,7 @@ fn base(s: &mut State) -> Result<usize, String> {
 /// # Safety
 /// The text lock is held; `base` is the checked title.
 unsafe fn entry(base: usize, label: u32) -> Option<usize> {
-    let find: extern "system" fn(*mut u64, u32, bool, usize) -> usize = unsafe { std::mem::transmute(base + FIND) };
+    let find: extern "win64" fn(*mut u64, u32, bool, usize) -> usize = unsafe { std::mem::transmute(base + FIND) };
     let mut selector = ANY_TABLE;
     let e = find(&mut selector, label, true, 0);
     if e == 0 || !crate::pool::readable(e, 16) {
@@ -120,8 +120,8 @@ unsafe fn entry(base: usize, label: u32) -> Option<usize> {
 
 /// `work` with the title's text lock held.
 fn locked<R>(base: usize, work: impl FnOnce() -> R) -> R {
-    let lock: extern "system" fn(usize) = unsafe { std::mem::transmute(base + LOCK) };
-    let unlock: extern "system" fn(usize) = unsafe { std::mem::transmute(base + UNLOCK) };
+    let lock: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + LOCK) };
+    let unlock: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + UNLOCK) };
     lock(base + TEXT_LOCK);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
     unlock(base + TEXT_LOCK);
@@ -386,7 +386,7 @@ fn asked(hash: u32) {
     }
 }
 
-extern "system" fn on_find(table: usize, hash: u32, exact: u8, found: usize) -> usize {
+extern "win64" fn on_find(table: usize, hash: u32, exact: u8, found: usize) -> usize {
     asked(hash);
     let i = hash.wrapping_sub(OURS_FIRST) as usize;
     if i < OURS_MOST && OUR_HASH[i].load(Ordering::Acquire) == hash {
@@ -402,7 +402,7 @@ extern "system" fn on_find(table: usize, hash: u32, exact: u8, found: usize) -> 
         }
     }
     // SAFETY: set before the entry was changed.
-    let go: extern "system" fn(usize, u32, u8, usize) -> usize =
+    let go: extern "win64" fn(usize, u32, u8, usize) -> usize =
         unsafe { std::mem::transmute(FIND_TRAMPOLINE.load(Ordering::Acquire)) };
     go(table, hash, exact, found)
 }
@@ -455,7 +455,7 @@ pub fn label(words: &str) -> Result<u32, String> {
             // Not served yet, so this asks the title alone.
             let taken = locked(base, || {
                 // SAFETY: the title's lookup (checked), with its lock held.
-                let find: extern "system" fn(*mut u64, u32, bool, usize) -> usize =
+                let find: extern "win64" fn(*mut u64, u32, bool, usize) -> usize =
                     unsafe { std::mem::transmute(base + FIND) };
                 let mut selector = ANY_TABLE;
                 find(&mut selector, hash, true, 0) != 0

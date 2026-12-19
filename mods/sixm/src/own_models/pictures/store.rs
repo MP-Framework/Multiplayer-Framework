@@ -91,8 +91,8 @@ pub(super) struct Store {
 unsafe impl Send for Store {}
 unsafe impl Sync for Store {}
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn GetCurrentProcess() -> *mut c_void;
     fn GetProcessTimes(p: *mut c_void, create: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
     fn GetLastError() -> u32;

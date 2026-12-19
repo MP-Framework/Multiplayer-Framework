@@ -435,7 +435,7 @@ enum CompLookup {
 /// verified [`available()`].
 unsafe fn resolve_road_comp(base: usize, veh: Guid) -> CompLookup {
     let words = GuidWords([veh.low, veh.high]);
-    let resolve: extern "system" fn(*const GuidWords) -> usize =
+    let resolve: extern "win64" fn(*const GuidWords) -> usize =
         unsafe { std::mem::transmute(base + RESOLVE_GUID.0) };
     let entity = resolve(&words);
     if entity == 0 {
@@ -461,7 +461,7 @@ unsafe fn resolve_road_comp(base: usize, veh: Guid) -> CompLookup {
     if (entity_id & VEH_ID_KIND_MASK) != VEH_ID_KIND_VEHICLE {
         return CompLookup::Unavailable;
     }
-    let steer_comp: extern "system" fn(u32) -> usize =
+    let steer_comp: extern "win64" fn(u32) -> usize =
         unsafe { std::mem::transmute(base + VEH_STEER_COMP.0) };
     let comp = steer_comp(entity_id);
     if !pool::readable(comp, 0x30) {
@@ -476,7 +476,7 @@ unsafe fn resolve_road_comp(base: usize, veh: Guid) -> CompLookup {
 /// Caller must hold the native lock, have verified [`available()`], and pass a
 /// live control-input component pointer.
 unsafe fn fetch_ci_float(base: usize, comp: usize, hash: u32) -> Option<f32> {
-    let f: extern "system" fn(usize, *mut CiValue, u64) -> usize =
+    let f: extern "win64" fn(usize, *mut CiValue, u64) -> usize =
         unsafe { std::mem::transmute(base + VEH_CI_FETCH.0) };
     // The value goes to `out` on every way through. What is returned is no
     // address: the value itself where the key is there. Taken for one, no
@@ -493,7 +493,7 @@ unsafe fn fetch_ci_float(base: usize, comp: usize, hash: u32) -> Option<f32> {
 /// Caller must hold the native lock, have verified [`available()`], and pass a
 /// live control-input component pointer.
 unsafe fn probe_key_def(base: usize, comp: usize, hash: u32) -> (Option<(f32, f32)>, Option<u8>) {
-    let def_fn: extern "system" fn(usize, u64) -> usize =
+    let def_fn: extern "win64" fn(usize, u64) -> usize =
         unsafe { std::mem::transmute(base + VEH_CI_DEF_OF.0) };
     let def = def_fn(comp, ci_key64(hash));
     let range = if pool::readable(def, 0x18) {
@@ -526,7 +526,7 @@ unsafe fn probe_key_def(base: usize, comp: usize, hash: u32) -> (Option<(f32, f3
 /// confirmed `veh` is a live Road/Bike vehicle.
 unsafe fn enable_road_keys(base: usize, veh: Guid, keys: &[u32]) {
     let words = GuidWords([veh.low, veh.high]);
-    let f: extern "system" fn(*const GuidWords, u64, u8) =
+    let f: extern "win64" fn(*const GuidWords, u64, u8) =
         unsafe { std::mem::transmute(base + VEH_SET_CI_ENABLED_H.0) };
     for &hash in keys {
         f(&words, u64::from(hash), 1);
@@ -569,7 +569,7 @@ unsafe fn waiting_value(comp: usize, hash: u32) -> Option<usize> {
 /// Caller must hold the native lock, have verified [`available()`], and pass a
 /// validated Road/Bike `entity_id` and its component.
 unsafe fn write_forced(base: usize, entity_id: u32, comp: usize, keys: &[u32], vals: &[f32]) {
-    let f: extern "system" fn(u32, u64, *const CiValue, u32) =
+    let f: extern "win64" fn(u32, u64, *const CiValue, u32) =
         unsafe { std::mem::transmute(base + VEH_CI_STORE.0) };
     for (&hash, &v) in keys.iter().zip(vals) {
         if let Some(at) = unsafe { waiting_value(comp, hash) } {
@@ -617,13 +617,13 @@ pub fn read_inputs(veh: Guid) -> Option<DriverInputs> {
             let CompLookup::Ready(_class, _id, comp) = resolve_road_comp(base, veh) else {
                 return None;
             };
-            let fn_steer: extern "system" fn(usize) -> f32 =
+            let fn_steer: extern "win64" fn(usize) -> f32 =
                 std::mem::transmute(base + VEH_GET_STEERING.0);
-            let fn_thr: extern "system" fn(usize) -> f32 =
+            let fn_thr: extern "win64" fn(usize) -> f32 =
                 std::mem::transmute(base + VEH_GET_THROTTLE.0);
-            let fn_brk: extern "system" fn(usize) -> f32 =
+            let fn_brk: extern "win64" fn(usize) -> f32 =
                 std::mem::transmute(base + VEH_GET_BRAKE.0);
-            let fn_hb: extern "system" fn(usize) -> u8 =
+            let fn_hb: extern "win64" fn(usize) -> u8 =
                 std::mem::transmute(base + VEH_GET_HANDBRAKE.0);
             let steer = fn_steer(comp);
             let throttle = fn_thr(comp);

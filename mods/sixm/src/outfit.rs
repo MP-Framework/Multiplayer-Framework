@@ -100,7 +100,7 @@ const PLACED_READY: Duration = Duration::from_millis(300);
 /// The normal colour key, put on when no key is wanted.
 const BASE_VARIANT: u32 = 0x44e2_1c90;
 
-unsafe extern "system" {
+unsafe extern "win64" {
     fn VirtualQuery(at: *const u8, info: *mut [usize; 6], size: usize) -> usize;
     fn ReadProcessMemory(process: isize, at: *const u8, to: *mut u8, size: usize, got: *mut usize) -> i32;
 }
@@ -160,10 +160,10 @@ pub(crate) fn spawn_preset_descriptor(model:u64, preset:u32) -> Option<[u32;3]> 
     // Same lock as CREATE_PED wrapper +4BC8D12. Keep the model lookup and
     // constructor inside one lock lifetime. Everything passed out is by value.
     unsafe {
-        let lock:extern "system" fn(usize)=std::mem::transmute(b+LOCK);
-        let unlock:extern "system" fn(usize)=std::mem::transmute(b+UNLOCK);
-        let lookup:extern "system" fn(u64,usize,u32)->usize=std::mem::transmute(b+LOOKUP);
-        let build:extern "system" fn(*mut u32,u64,u32)->usize=std::mem::transmute(b+BUILD);
+        let lock:extern "win64" fn(usize)=std::mem::transmute(b+LOCK);
+        let unlock:extern "win64" fn(usize)=std::mem::transmute(b+UNLOCK);
+        let lookup:extern "win64" fn(u64,usize,u32)->usize=std::mem::transmute(b+LOOKUP);
+        let build:extern "win64" fn(*mut u32,u64,u32)->usize=std::mem::transmute(b+BUILD);
         lock(b+NATIVE_LOCK);
         let out = (||{
             let info=lookup(model,0,0);
@@ -198,9 +198,9 @@ pub(crate) fn made_from(ped: Guid) -> Option<Option<[u32; 2]>> {
 unsafe fn call(base: usize, rva: usize, a: [u64; 6]) -> u64 {
     // SAFETY: the caller's.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK);
-        let f: extern "system" fn(u64, u64, u64, u64, u64, u64) -> u64 = std::mem::transmute(base + rva);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK);
+        let f: extern "win64" fn(u64, u64, u64, u64, u64, u64) -> u64 = std::mem::transmute(base + rva);
         lock(base + NATIVE_LOCK);
         let r = f(a[0], a[1], a[2], a[3], a[4], a[5]);
         unlock(base + NATIVE_LOCK);
@@ -222,11 +222,11 @@ pub(crate) fn set_player_personality(ped: Guid, hash: u32) -> Option<()> {
     // the ped lookup by guid, and the slot lookup and writer by entity id. All
     // three under one hold of the native lock, so the ped can't go between.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(b + LOCK);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(b + UNLOCK);
-        let find: extern "system" fn(*const Guid) -> usize = std::mem::transmute(b + PED_OBJECT);
-        let slot: extern "system" fn(u32) -> usize = std::mem::transmute(b + PERSONALITY_SLOT);
-        let write: extern "system" fn(u32, u32) = std::mem::transmute(b + PERSONALITY_WRITE);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(b + LOCK);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(b + UNLOCK);
+        let find: extern "win64" fn(*const Guid) -> usize = std::mem::transmute(b + PED_OBJECT);
+        let slot: extern "win64" fn(u32) -> usize = std::mem::transmute(b + PERSONALITY_SLOT);
+        let write: extern "win64" fn(u32, u32) = std::mem::transmute(b + PERSONALITY_WRITE);
         lock(b + NATIVE_LOCK);
         let done = (|| {
             let object = find(&raw const ped);

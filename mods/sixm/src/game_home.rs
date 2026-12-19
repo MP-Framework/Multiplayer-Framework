@@ -309,8 +309,8 @@ pub(crate) fn ui_locked<R>(work: impl FnOnce(usize) -> R) -> Option<R> {
     let base = crate::pool::title()?;
     // SAFETY: lock and unlock are the title's, compared by `game_text`;
     // the lock object is the UI's.
-    let lock: extern "system" fn(usize) = unsafe { std::mem::transmute(base + LOCK) };
-    let unlock: extern "system" fn(usize) = unsafe { std::mem::transmute(base + UNLOCK) };
+    let lock: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + LOCK) };
+    let unlock: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + UNLOCK) };
     lock(base + UI_LOCK);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(base)));
     unlock(base + UI_LOCK);
@@ -322,7 +322,7 @@ pub(crate) fn ui_locked<R>(work: impl FnOnce(usize) -> R) -> Option<R> {
 fn vm_new(base: usize, class: usize) -> Option<usize> {
     // SAFETY: the title's `new` (compared), on the script's thread inside one
     // of its natives: `(out, class)`.
-    let new: extern "system" fn(*mut usize, usize) = unsafe { std::mem::transmute(base + NEW.0) };
+    let new: extern "win64" fn(*mut usize, usize) = unsafe { std::mem::transmute(base + NEW.0) };
     let mut out = 0usize;
     new(&mut out, class);
     (out != 0).then_some(out)
@@ -330,14 +330,14 @@ fn vm_new(base: usize, class: usize) -> Option<usize> {
 
 fn vm_store(base: usize, array: usize, index: u32, value: usize) {
     // SAFETY: the title's array store (compared): `(array, index, value)`.
-    let store: extern "system" fn(usize, u32, usize) = unsafe { std::mem::transmute(base + STORE.0) };
+    let store: extern "win64" fn(usize, u32, usize) = unsafe { std::mem::transmute(base + STORE.0) };
     store(array, index, value);
 }
 
 fn notify_field(field: usize) -> bool {
     ui_locked(|base| {
         // SAFETY: the title's field notify (compared): `(field)`.
-        let f: extern "system" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_FIELD.0) };
+        let f: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_FIELD.0) };
         f(field);
     })
     .is_some()
@@ -346,7 +346,7 @@ fn notify_field(field: usize) -> bool {
 fn notify_appended(field: usize) -> bool {
     ui_locked(|base| {
         // SAFETY: the title's list-appended notify (compared): `(field)`.
-        let f: extern "system" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_APPENDED.0) };
+        let f: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_APPENDED.0) };
         f(field);
     })
     .is_some()
@@ -355,7 +355,7 @@ fn notify_appended(field: usize) -> bool {
 fn notify_removed(field: usize, index: u32) -> bool {
     ui_locked(|base| {
         // SAFETY: the title's list-removed notify (compared): `(field, index)`.
-        let f: extern "system" fn(usize, u32) = unsafe { std::mem::transmute(base + NOTIFY_REMOVED.0) };
+        let f: extern "win64" fn(usize, u32) = unsafe { std::mem::transmute(base + NOTIFY_REMOVED.0) };
         f(field, index);
     })
     .is_some()
@@ -727,32 +727,32 @@ fn describe(tiles: &[Tile]) -> String {
 fn run(which: usize, cell: usize, ctx: usize) {
     // SAFETY: set before the entry was patched; the trampoline does what the
     // title's entry did.
-    let go: extern "system" fn(usize, usize) = unsafe { std::mem::transmute(TRAMPOLINES[which].load(Ordering::Acquire)) };
+    let go: extern "win64" fn(usize, usize) = unsafe { std::mem::transmute(TRAMPOLINES[which].load(Ordering::Acquire)) };
     go(cell, ctx);
     if HOOKED.load(Ordering::Acquire) {
         let _ = std::panic::catch_unwind(|| after(which, cell));
     }
 }
 
-extern "system" fn on_register(cell: usize, ctx: usize) {
+extern "win64" fn on_register(cell: usize, ctx: usize) {
     run(REGISTER, cell, ctx)
 }
-extern "system" fn on_unregister(cell: usize, ctx: usize) {
+extern "win64" fn on_unregister(cell: usize, ctx: usize) {
     run(UNREGISTER, cell, ctx)
 }
-extern "system" fn on_field(cell: usize, ctx: usize) {
+extern "win64" fn on_field(cell: usize, ctx: usize) {
     run(FIELD, cell, ctx)
 }
-extern "system" fn on_cleared(cell: usize, ctx: usize) {
+extern "win64" fn on_cleared(cell: usize, ctx: usize) {
     run(CLEARED, cell, ctx)
 }
-extern "system" fn on_text(cell: usize, ctx: usize) {
+extern "win64" fn on_text(cell: usize, ctx: usize) {
     run(TEXT, cell, ctx)
 }
-extern "system" fn on_type(cell: usize, ctx: usize) {
+extern "win64" fn on_type(cell: usize, ctx: usize) {
     run(TYPE, cell, ctx)
 }
-extern "system" fn on_type_field(cell: usize, ctx: usize) {
+extern "win64" fn on_type_field(cell: usize, ctx: usize) {
     run(TYPE_FIELD, cell, ctx)
 }
 
@@ -895,7 +895,7 @@ fn focus_slot() -> std::sync::MutexGuard<'static, Option<Focus>> {
 fn notify_held(field: usize) {
     if let Some(base) = crate::pool::title() {
         // SAFETY: the title's field notify (compared): `(field)`.
-        let f: extern "system" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_FIELD.0) };
+        let f: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_FIELD.0) };
         f(field);
     }
 }
@@ -1263,7 +1263,7 @@ fn page_appended(held: bool, field: usize) {
     if held {
         if let Some(base) = crate::pool::title() {
             // SAFETY: the title's list-appended notify (compared): `(field)`.
-            let f: extern "system" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_APPENDED.0) };
+            let f: extern "win64" fn(usize) = unsafe { std::mem::transmute(base + NOTIFY_APPENDED.0) };
             f(field);
         }
     } else {
@@ -1275,7 +1275,7 @@ fn page_removed(held: bool, field: usize, index: u32) {
     if held {
         if let Some(base) = crate::pool::title() {
             // SAFETY: the title's list-removed notify (compared): `(field, index)`.
-            let f: extern "system" fn(usize, u32) = unsafe { std::mem::transmute(base + NOTIFY_REMOVED.0) };
+            let f: extern "win64" fn(usize, u32) = unsafe { std::mem::transmute(base + NOTIFY_REMOVED.0) };
             f(field, index);
         }
     } else {
@@ -1966,7 +1966,7 @@ static APPEND_LOG: AtomicBool = AtomicBool::new(false);
 const GALLERY_CLASS: u32 = 0xc3de_74ca;
 const GALLERY_LISTS: [usize; 2] = [0x38, 0x40];
 
-extern "system" fn on_appended(field: usize) {
+extern "win64" fn on_appended(field: usize) {
     let _ = std::panic::catch_unwind(|| mix_capture(field));
     // A Gallery of ours: the new element made ours, or taken out again
     // before the UI hears of it.
@@ -1974,7 +1974,7 @@ extern "system" fn on_appended(field: usize) {
         return;
     }
     // SAFETY: set before the entry was changed; the title's notify.
-    let go: extern "system" fn(usize) = unsafe { std::mem::transmute(APPEND_TRAMPOLINE.load(Ordering::Acquire)) };
+    let go: extern "win64" fn(usize) = unsafe { std::mem::transmute(APPEND_TRAMPOLINE.load(Ordering::Acquire)) };
     go(field);
     if APPEND_LOG.load(Ordering::Acquire) {
         let _ = std::panic::catch_unwind(|| appended_seen(field));

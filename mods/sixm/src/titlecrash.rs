@@ -255,8 +255,8 @@ struct ThreadEntry {
     flags: u32,
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn CreateToolhelp32Snapshot(flags: u32, process: u32) -> isize;
     fn Thread32First(snap: isize, entry: *mut ThreadEntry) -> i32;
     fn Thread32Next(snap: isize, entry: *mut ThreadEntry) -> i32;

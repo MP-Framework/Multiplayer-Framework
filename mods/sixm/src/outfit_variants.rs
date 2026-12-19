@@ -29,7 +29,7 @@ struct Locked(usize);
 impl Drop for Locked {
     fn drop(&mut self) {
         unsafe {
-            let release: extern "system" fn(usize) = std::mem::transmute(self.0 + super::UNLOCK);
+            let release: extern "win64" fn(usize) = std::mem::transmute(self.0 + super::UNLOCK);
             release(self.0 + super::NATIVE_LOCK);
         }
     }
@@ -40,9 +40,9 @@ fn with_ped<R>(ped: Guid, f: impl FnOnce(usize, usize, u32) -> Option<R>) -> Opt
     // Hold the same title lock as the wearing native for the entire read,
     // not just the lookup. No script callback, async work or logging inside.
     unsafe {
-        let acquire: extern "system" fn(usize) = std::mem::transmute(b + super::LOCK);
-        let lookup: extern "system" fn(*const Guid) -> usize = std::mem::transmute(b + super::PED_OBJECT);
-        let context: extern "system" fn(usize) -> u32 = std::mem::transmute(b + CONTEXT);
+        let acquire: extern "win64" fn(usize) = std::mem::transmute(b + super::LOCK);
+        let lookup: extern "win64" fn(*const Guid) -> usize = std::mem::transmute(b + super::PED_OBJECT);
+        let context: extern "win64" fn(usize) -> u32 = std::mem::transmute(b + CONTEXT);
         acquire(b + super::NATIVE_LOCK);
         let _guard = Locked(b);
         let obj = lookup(&ped);
@@ -63,7 +63,7 @@ fn valid(b: usize, ctx: u32, item: u32, variant: u32) -> bool {
     // Used by the descriptor constructor. Only accepts a named variant that
     // exists for this item in the local model context or its parent definition.
     unsafe {
-        let check: extern "system" fn(u32,u32,u32)->u8 = std::mem::transmute(b+VALID);
+        let check: extern "win64" fn(u32,u32,u32)->u8 = std::mem::transmute(b+VALID);
         check(ctx,item,variant) != 0
     }
 }
@@ -89,10 +89,10 @@ pub(super) fn checked_wearing(ped:Guid, expected_model:u64, item:u32) -> Option<
         if read::<[u8;8]>(b+A)?!=sig || read::<[u8;8]>(b+B)?!=sig {return None;}
         let handle=read::<u32>(obj.checked_add(0x9c)?)?;
         let app=unsafe{
-            let a:extern "system" fn(u32,u32)->usize=std::mem::transmute(b+A);
-            let c:extern "system" fn(u32,u32)->usize=std::mem::transmute(b+B);
+            let a:extern "win64" fn(u32,u32)->usize=std::mem::transmute(b+A);
+            let c:extern "win64" fn(u32,u32)->usize=std::mem::transmute(b+B);
             if a(ctx,item)==0 && c(ctx,item)==0 {return None;}
-            let get:extern "system" fn(u32)->usize=std::mem::transmute(b+APPEARANCE);
+            let get:extern "win64" fn(u32)->usize=std::mem::transmute(b+APPEARANCE);
             get(handle)
         };
         if app==0 {return None;}
@@ -145,7 +145,7 @@ pub(super) fn known_wearable(ped: Guid, expected_model: u64, item: u32) -> Optio
         }
         let known = CATALOG.iter().any(|&rva| {
             // SAFETY: the same lookups as `checked_wearing`, their first bytes just checked.
-            let lookup: extern "system" fn(u32, u32) -> usize =
+            let lookup: extern "win64" fn(u32, u32) -> usize =
                 unsafe { std::mem::transmute(b + rva) };
             lookup(ctx, item) != 0
         });
@@ -183,7 +183,7 @@ pub(super) fn ordinary_records(ped:Guid,filter:Option<&[u32]>)->Option<Vec<(u32,
     with_ped(ped, |b, obj, ctx| {
         let handle = read::<u32>(obj.checked_add(0x9c)?)?;
         let appearance = unsafe {
-            let get: extern "system" fn(u32) -> usize = std::mem::transmute(b+APPEARANCE);
+            let get: extern "win64" fn(u32) -> usize = std::mem::transmute(b+APPEARANCE);
             get(handle)
         };
         if appearance == 0 { return None; }
@@ -223,7 +223,7 @@ pub(super) fn with_drawn_categories<R>(ped: Guid, f: impl FnOnce(usize, usize, &
     with_ped(ped, |b, obj, _| {
         let handle = read::<u32>(obj.checked_add(0x9c)?)?;
         let appearance = unsafe {
-            let get: extern "system" fn(u32) -> usize = std::mem::transmute(b+APPEARANCE);
+            let get: extern "win64" fn(u32) -> usize = std::mem::transmute(b+APPEARANCE);
             get(handle)
         };
         if appearance == 0 { return None; }
@@ -250,7 +250,7 @@ pub(super) fn made_from(ped: Guid) -> Option<Option<[u32; 2]>> {
     with_ped(ped, |b, obj, _| {
         let handle = read::<u32>(obj.checked_add(0x9c)?)?;
         let appearance = unsafe {
-            let get: extern "system" fn(u32) -> usize = std::mem::transmute(b + APPEARANCE);
+            let get: extern "win64" fn(u32) -> usize = std::mem::transmute(b + APPEARANCE);
             get(handle)
         };
         if appearance == 0 { return None; }
@@ -275,7 +275,7 @@ pub(super) fn active_preset(ped: Guid) -> Option<Option<u32>> {
         if read::<[u8;8]>(b+BUILD)? != [0x56,0x48,0x83,0xec,0x20,0x48,0x89,0xce] { return None; }
         let handle = read::<u32>(obj.checked_add(0x9c)?)?;
         let appearance = unsafe {
-            let get: extern "system" fn(u32)->usize = std::mem::transmute(b+APPEARANCE);
+            let get: extern "win64" fn(u32)->usize = std::mem::transmute(b+APPEARANCE);
             get(handle)
         };
         if appearance == 0 { return None; }
@@ -304,7 +304,7 @@ pub(super) fn active_preset(ped: Guid) -> Option<Option<u32>> {
         // Never retain or transmit the raw descriptor. In particular, this
         // rejects indexed/child variants, not representable as the base key.
         unsafe {
-            let build: extern "system" fn(*mut u32,usize,u32)->usize = std::mem::transmute(b+BUILD);
+            let build: extern "win64" fn(*mut u32,usize,u32)->usize = std::mem::transmute(b+BUILD);
             build(rebuilt.as_mut_ptr(),data,first[0]);
         }
         if rebuilt[0] != first[0] || rebuilt[1] != first[1] || rebuilt[2] as u8 != first[2] as u8 { return Some(None); }

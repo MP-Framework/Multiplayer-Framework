@@ -56,8 +56,8 @@ static NOTES: AtomicUsize = AtomicUsize::new(0);
 /// Calls logged so far.
 static LOGGED: AtomicUsize = AtomicUsize::new(0);
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn GetModuleHandleA(name: *const u8) -> usize;
     fn VirtualAlloc(at: *const core::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     #[cfg(test)]
@@ -386,7 +386,7 @@ mod tests {
 
     /// Every call goes through here, so all come from one place.
     #[inline(never)]
-    fn take(f: extern "system" fn(u8) -> u64, kind: u8) -> u64 {
+    fn take(f: extern "win64" fn(u8) -> u64, kind: u8) -> u64 {
         // Not as the last thing: a jump would leave the test's own place as the caller.
         std::hint::black_box(f(kind))
     }
@@ -426,7 +426,7 @@ mod tests {
                 );
                 assert!(code.len() < 0x800);
                 std::ptr::copy_nonoverlapping(code.as_ptr(), at, code.len());
-                std::mem::transmute::<*mut u8, extern "system" fn(u8) -> u64>(at)
+                std::mem::transmute::<*mut u8, extern "win64" fn(u8) -> u64>(at)
             };
             // First, where `take` calls from.
             let hook = build([1, 2], &mut ring, &mut keep);
@@ -500,7 +500,7 @@ mod tests {
                 probe as usize + 16,
             );
             std::ptr::copy_nonoverlapping(code.as_ptr(), probe.add(0x400), code.len());
-            let f = std::mem::transmute::<*mut u8, extern "system" fn(u8) -> u64>(probe.add(0x400));
+            let f = std::mem::transmute::<*mut u8, extern "win64" fn(u8) -> u64>(probe.add(0x400));
             assert_eq!(take(f, 1), lock as u64 + 1);
             let from = (ring[1] & mask) as usize;
             assert_eq!(VirtualFree(probe, 0, 0x8000), 1);
@@ -508,7 +508,7 @@ mod tests {
             for old in [true, false] {
                 let at = new_function();
                 let (fun, back, refused) = (at as usize, at as usize + 16, [3, from]);
-                let f = std::mem::transmute::<*mut u8, extern "system" fn(u8) -> u64>(at);
+                let f = std::mem::transmute::<*mut u8, extern "win64" fn(u8) -> u64>(at);
                 let (first, put) = hook(fun, &TOKEN_EXPECT, refused, lock, back).unwrap();
                 assert!(put, "put in by the first copy");
                 refuse(first, old);

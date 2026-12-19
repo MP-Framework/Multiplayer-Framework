@@ -62,8 +62,8 @@ struct Region {
     kind: u32,
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn VirtualQuery(at: *const u8, info: *mut Region, size: usize) -> usize;
     fn WriteProcessMemory(
         process: isize,

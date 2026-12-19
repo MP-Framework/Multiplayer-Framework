@@ -1683,7 +1683,7 @@ fn speed_to_mbr(ped: Guid, speed_mps: f32) -> Option<f32> {
         if ent_id == 0 {
             return None;
         }
-        let f: extern "system" fn(u32, f32, *const core::ffi::c_void) -> f32 =
+        let f: extern "win64" fn(u32, f32, *const core::ffi::c_void) -> f32 =
             unsafe { core::mem::transmute(fn_addr) };
         Some(f(ent_id, speed_mps.max(0.0), core::ptr::null()))
     })
@@ -1702,7 +1702,7 @@ fn read_current_mbr(ped: Guid) -> Option<f32> {
         let mut my = 0.0f32;
         // SAFETY: `pool::matches_code` verified the function's entry bytes in the build-checked
         // title, and `item` is a live `CPed*` under the native lock.
-        let f: extern "system" fn(usize, *mut f32, *mut f32) -> u8 =
+        let f: extern "win64" fn(usize, *mut f32, *mut f32) -> u8 =
             unsafe { core::mem::transmute(fn_addr) };
         if f(item, &mut mx, &mut my) != 0 && mx.is_finite() && my.is_finite() {
             Some(mx.hypot(my))
@@ -1740,7 +1740,7 @@ fn set_position_light(ped: Guid, pos: [f32; 3]) -> bool {
             return false;
         }
         let world_pos = Vec4A([pos[0], pos[1], pos[2], 0.0]);
-        let f: extern "system" fn(usize, *const Vec4A, u8, u8, u8) =
+        let f: extern "win64" fn(usize, *const Vec4A, u8, u8, u8) =
             unsafe { core::mem::transmute(fn_addr) };
         f(item, &world_pos, 1, 1, 0);
         true

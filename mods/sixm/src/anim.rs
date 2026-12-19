@@ -78,7 +78,7 @@ pub struct Clip {
     pub length: f32,
 }
 
-extern "system" fn evaluated(i: usize, b: usize, c: usize, d: usize) -> usize {
+extern "win64" fn evaluated(i: usize, b: usize, c: usize, d: usize) -> usize {
     // SAFETY: the title's own instance, which it is about to evaluate; its
     // network and definition are the title's and live as long as it.
     unsafe {
@@ -117,7 +117,7 @@ extern "system" fn evaluated(i: usize, b: usize, c: usize, d: usize) -> usize {
                 }
             }
         }
-        let f: extern "system" fn(usize, usize, usize, usize) -> usize = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
+        let f: extern "win64" fn(usize, usize, usize, usize) -> usize = std::mem::transmute(ORIGINAL.load(Ordering::Acquire));
         f(i, b, c, d)
     }
 }

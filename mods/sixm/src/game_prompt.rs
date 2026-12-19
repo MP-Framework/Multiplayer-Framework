@@ -62,8 +62,8 @@ pub(crate) fn create(m: &Mod, words: &str, action: u32) -> Option<i32> {
             // this build; the prompt is the game's, found by its handle; the
             // words outlive the call (the setter copies them).
             unsafe {
-                let lookup: extern "system" fn(i32) -> usize = std::mem::transmute(base + LOOKUP.rva);
-                let set_text: extern "system" fn(usize, u32, *const std::ffi::c_char) = std::mem::transmute(base + SET_TEXT.rva);
+                let lookup: extern "win64" fn(i32) -> usize = std::mem::transmute(base + LOOKUP.rva);
+                let set_text: extern "win64" fn(usize, u32, *const std::ffi::c_char) = std::mem::transmute(base + SET_TEXT.rva);
                 let prompt = lookup(handle);
                 if prompt == 0 {
                     return false;

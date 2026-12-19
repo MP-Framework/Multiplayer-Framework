@@ -416,6 +416,7 @@ mod story_widgets {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn only_story_items_in_the_active_map_are_filtered() {
         use windows_sys::Win32::System::Memory::*;
@@ -441,7 +442,7 @@ mod story_widgets {
             );
             assert!(!page.is_null());
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
-            let run: extern "system" fn(*const u8) -> u32 = std::mem::transmute(page);
+            let run: extern "win64" fn(*const u8) -> u32 = std::mem::transmute(page);
             for name in STORY {
                 widget[0x134..0x138].copy_from_slice(&name.to_le_bytes());
                 state[0].store(0, Ordering::Relaxed);
@@ -482,6 +483,7 @@ mod story_widgets {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_huds_widget_is_remembered_on_every_server_and_read_by_its_name() {
         use windows_sys::Win32::System::Memory::*;
@@ -508,7 +510,7 @@ mod story_widgets {
             );
             assert!(!page.is_null());
             std::ptr::copy_nonoverlapping(code.as_ptr(), page.cast(), code.len());
-            let run: extern "system" fn(*const u8) -> u32 = std::mem::transmute(page);
+            let run: extern "win64" fn(*const u8) -> u32 = std::mem::transmute(page);
             // Not an empty world (filter off): another widget is shown and not kept.
             assert_eq!(run(other.as_ptr()), 1);
             assert_eq!(state[1].load(Ordering::Relaxed), 0);

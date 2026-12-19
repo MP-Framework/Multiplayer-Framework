@@ -901,8 +901,8 @@ mod engine {
     #[repr(C, align(16))]
     pub(super) struct RadioTrackReqBuf(pub(super) [u8; 0x50]);
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
+    #[cfg_attr(windows, link(name = "kernel32"))]
+    unsafe extern "win64" {
         fn ReadProcessMemory(
             process: isize,
             at: *const u8,
@@ -1042,7 +1042,7 @@ mod engine {
         }
         let words = GuidWords([car.low, car.high]);
         // SAFETY: `RESOLVE_BYTES` checked in `caps()`; caller holds native lock.
-        let resolve: extern "system" fn(*const GuidWords) -> usize =
+        let resolve: extern "win64" fn(*const GuidWords) -> usize =
             unsafe { std::mem::transmute(base + RVA_RESOLVE) };
         let entity = resolve(&words);
         if entity < USER_MIN_ADDR {
@@ -1059,11 +1059,11 @@ mod engine {
     /// and `veh` is a live `CVehicle*`.
     pub(super) unsafe fn push_radio_off(base: usize, veh: usize) -> Option<bool> {
         // SAFETY: entry bytes verified in `caps()`; caller holds native lock.
-        let get_emitter_mut: extern "system" fn(usize) -> usize =
+        let get_emitter_mut: extern "win64" fn(usize) -> usize =
             unsafe { std::mem::transmute(base + RVA_VEH_GET_EMITTER_MUT) };
-        let override_ctor: extern "system" fn(*mut u8) -> *mut u8 =
+        let override_ctor: extern "win64" fn(*mut u8) -> *mut u8 =
             unsafe { std::mem::transmute(base + RVA_RADIO_OVERRIDE_CTOR) };
-        let push_override: extern "system" fn(usize, *const u8) -> u8 =
+        let push_override: extern "win64" fn(usize, *const u8) -> u8 =
             unsafe { std::mem::transmute(base + RVA_RADIO_EMITTER_PUSH_OVERRIDE) };
         let em = get_emitter_mut(veh);
         if em < USER_MIN_ADDR {
@@ -1087,7 +1087,7 @@ mod engine {
             return false;
         }
         // SAFETY: entry bytes verified in `caps()`.
-        let f: extern "system" fn(usize) -> u8 =
+        let f: extern "win64" fn(usize) -> u8 =
             unsafe { std::mem::transmute(base + RVA_VEH_HAS_RADIO_PLAYER) };
         f(veh) != 0
     }
@@ -1106,7 +1106,7 @@ mod engine {
             return None;
         }
         // SAFETY: entry bytes verified in `caps()`.
-        let f: extern "system" fn(usize) -> usize =
+        let f: extern "win64" fn(usize) -> usize =
             unsafe { std::mem::transmute(base + RVA_VEH_GET_EMITTER_CONST) };
         let em = f(veh);
         if em < USER_MIN_ADDR {
@@ -1148,7 +1148,7 @@ mod engine {
             return None;
         }
         // SAFETY: entry bytes verified in `caps()`.
-        let get_trk: extern "system" fn(usize) -> usize =
+        let get_trk: extern "win64" fn(usize) -> usize =
             unsafe { std::mem::transmute(base + RVA_STATION_GET_CURRENT_TRACK) };
         let trk = get_trk(station_ptr);
         if trk < USER_MIN_ADDR {
@@ -1163,7 +1163,7 @@ mod engine {
             read_mem::<u32>(sound_ptr + RADIO_META_NAME_HASH_OFF).filter(|&h| h != 0)?;
 
         // SAFETY: entry bytes verified in `caps()`.
-        let get_time: extern "system" fn(usize) -> f64 =
+        let get_time: extern "win64" fn(usize) -> f64 =
             unsafe { std::mem::transmute(base + RVA_TRACK_GET_CURRENT_TIME) };
         let cur_s = get_time(trk);
         if !cur_s.is_finite() {
@@ -1171,7 +1171,7 @@ mod engine {
         }
         let dur_s = if caps.track_dur_ok {
             // SAFETY: entry bytes verified in `caps()`.
-            let get_dur: extern "system" fn(usize) -> f64 =
+            let get_dur: extern "win64" fn(usize) -> f64 =
                 unsafe { std::mem::transmute(base + RVA_TRACK_GET_DURATION) };
             let d = get_dur(trk);
             if d.is_finite() && d > 0.0 { d } else { 0.0 }
@@ -1456,13 +1456,13 @@ fn tick_windows(m: &Mod, client: &Client, view: &View, me: u32, now: Instant) {
                     || (cur_veh_ptr >= engine::USER_MIN_ADDR && at_wheel);
 
             // SAFETY: entry bytes verified in `caps()`; native lock held on game thread.
-            let find_station: extern "system" fn(usize, u32) -> usize =
+            let find_station: extern "win64" fn(usize, u32) -> usize =
                 unsafe { std::mem::transmute(base + engine::RVA_RADIO_MGR_FIND_STATION_BY_HASH) };
-            let get_emitter_mut: extern "system" fn(usize) -> usize =
+            let get_emitter_mut: extern "win64" fn(usize) -> usize =
                 unsafe { std::mem::transmute(base + engine::RVA_VEH_GET_EMITTER_MUT) };
-            let override_ctor: extern "system" fn(*mut u8) -> *mut u8 =
+            let override_ctor: extern "win64" fn(*mut u8) -> *mut u8 =
                 unsafe { std::mem::transmute(base + engine::RVA_RADIO_OVERRIDE_CTOR) };
-            let push_override: extern "system" fn(usize, *const u8) -> u8 =
+            let push_override: extern "win64" fn(usize, *const u8) -> u8 =
                 unsafe { std::mem::transmute(base + engine::RVA_RADIO_EMITTER_PUSH_OVERRIDE) };
 
             let mut candidates: Vec<RadioStationCandidate> = Vec::new();
@@ -1647,18 +1647,18 @@ fn tick_windows(m: &Mod, client: &Client, view: &View, me: u32, now: Instant) {
                         // Only enqueue tracks verified to belong to this station's
                         // own track list; never fall back to global audio lookups.
                         // SAFETY: entry bytes verified in `caps()`.
-                        let find_sound: extern "system" fn(usize, u32, *const u32) -> usize =
+                        let find_sound: extern "win64" fn(usize, u32, *const u32) -> usize =
                             unsafe { std::mem::transmute(base + engine::RVA_STATION_FIND_SOUND) };
                         let sound_ptr = find_sound(station_ptr, list_hash, &sound_hash);
                         if sound_ptr < engine::USER_MIN_ADDR {
                             continue;
                         }
 
-                        let get_mgr: extern "system" fn(u32) -> usize =
+                        let get_mgr: extern "win64" fn(u32) -> usize =
                             unsafe { std::mem::transmute(base + engine::RVA_GET_GAME_DAT_MGR) };
                         let mgr = get_mgr(2);
                         let list_ptr = if mgr >= engine::USER_MIN_ADDR {
-                            let lookup_typed: extern "system" fn(usize, u32, u32) -> usize = unsafe {
+                            let lookup_typed: extern "win64" fn(usize, u32, u32) -> usize = unsafe {
                                 std::mem::transmute(base + engine::RVA_GAME_DAT_LOOKUP_CLASS)
                             };
                             lookup_typed(mgr, list_hash, engine::RADIO_META_TYPE_TRACK_LIST)
@@ -1670,7 +1670,7 @@ fn tick_windows(m: &Mod, client: &Client, view: &View, me: u32, now: Instant) {
                             && let Some(station_id) = engine::read_mem::<u16>(
                                 station_ptr + engine::RADIO_STATION_ID_OFF,
                             ) {
-                            let clk_lookup: extern "system" fn(u16) -> usize = unsafe {
+                            let clk_lookup: extern "win64" fn(u16) -> usize = unsafe {
                                 std::mem::transmute(base + engine::RVA_STATION_CLOCK_LOOKUP)
                             };
                             let p = clk_lookup(station_id);
@@ -1702,7 +1702,7 @@ fn tick_windows(m: &Mod, client: &Client, view: &View, me: u32, now: Instant) {
                         };
 
                         let mut req = engine::RadioTrackReqBuf([0u8; 0x50]);
-                        let req_ctor: extern "system" fn(*mut u8) -> *mut u8 =
+                        let req_ctor: extern "win64" fn(*mut u8) -> *mut u8 =
                             unsafe { std::mem::transmute(base + engine::RVA_TRACK_REQ_CTOR) };
                         req_ctor(req.0.as_mut_ptr());
 
@@ -1711,10 +1711,10 @@ fn tick_windows(m: &Mod, client: &Client, view: &View, me: u32, now: Instant) {
                         req.0[0x18..0x20].copy_from_slice(&(sound_ptr as u64).to_le_bytes());
                         req.0[0x38..0x40].copy_from_slice(&safe_target_s.to_le_bytes());
 
-                        let clear_q: extern "system" fn(usize) = unsafe {
+                        let clear_q: extern "win64" fn(usize) = unsafe {
                             std::mem::transmute(base + engine::RVA_STATION_CLEAR_QUEUE)
                         };
-                        let enqueue: extern "system" fn(usize, *const u8) -> usize = unsafe {
+                        let enqueue: extern "win64" fn(usize, *const u8) -> usize = unsafe {
                             std::mem::transmute(base + engine::RVA_STATION_ENQUEUE_TRACK)
                         };
                         clear_q(station_ptr);
@@ -1743,7 +1743,7 @@ fn tick_windows(m: &Mod, client: &Client, view: &View, me: u32, now: Instant) {
                             continue;
                         };
                         // SAFETY: entry bytes verified in `caps()`.
-                        let skip_to: extern "system" fn(usize, f64) -> u8 = unsafe {
+                        let skip_to: extern "win64" fn(usize, f64) -> u8 = unsafe {
                             std::mem::transmute(
                                 base + engine::RVA_STATION_SKIP_CURRENT_TRACK_TO_TIME,
                             )

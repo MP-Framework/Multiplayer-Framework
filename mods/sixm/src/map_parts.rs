@@ -48,7 +48,7 @@ struct Seen {
     parts: Vec<usize>,
 }
 
-extern "system" fn seen(part: usize, ctx: *mut Seen) -> u8 {
+extern "win64" fn seen(part: usize, ctx: *mut Seen) -> u8 {
     if part != 0 && !ctx.is_null() {
         // SAFETY: ctx is the Seen that `near` passed to the query, alive for its call.
         let s = unsafe { &mut *ctx };
@@ -97,7 +97,7 @@ pub fn near(center: [f32; 3], r: f32) -> Option<Vec<Part>> {
         sphere: [center[0], center[1], center[2], r],
         rest: [0, 0, 0, 0, 0, 0, 0, 0x1_0000_0000],
     };
-    type Query = extern "system" fn(*mut Shape, extern "system" fn(usize, *mut Seen) -> u8, *mut Seen, u32, usize, u32, u32, u32, u32) -> usize;
+    type Query = extern "win64" fn(*mut Shape, extern "win64" fn(usize, *mut Seen) -> u8, *mut Seen, u32, usize, u32, u32, u32, u32) -> usize;
     pool::with_native_lock(|base| {
         // SAFETY: the build-checked query, called with the arguments the model hide
         // passes it (title+0x2761C20), under the lock natives run under.

@@ -399,15 +399,15 @@ mod live {
             // SAFETY: each function was compared with its bytes for this build, and the streamer's
             // vtable was checked to name them; the streamer is the game's own, used on its thread.
             unsafe {
-                let entry: extern "system" fn(*mut c_void, *const c_char) -> u16 =
+                let entry: extern "win64" fn(*mut c_void, *const c_char) -> u16 =
                     std::mem::transmute(self.code(SLOT_ENTRY.1.rva));
-                let hash32: extern "system" fn(*mut c_void, u32) -> u32 =
+                let hash32: extern "win64" fn(*mut c_void, u32) -> u32 =
                     std::mem::transmute(self.code(SLOT_HASH32.1.rva));
-                let hash64: extern "system" fn(*mut c_void, u32) -> u64 =
+                let hash64: extern "win64" fn(*mut c_void, u32) -> u64 =
                     std::mem::transmute(self.code(SLOT_HASH64.1.rva));
-                let kind: extern "system" fn(*mut c_void, u32) -> u32 =
+                let kind: extern "win64" fn(*mut c_void, u32) -> u32 =
                     std::mem::transmute(self.code(SLOT_TYPE.1.rva));
-                let resource: extern "system" fn(*mut c_void, u32) -> u8 =
+                let resource: extern "win64" fn(*mut c_void, u32) -> u8 =
                     std::mem::transmute(self.code(SLOT_RESOURCE.1.rva));
                 let raw = self.raw as *mut c_void;
                 let index = entry(raw, name.as_ptr());
@@ -436,9 +436,9 @@ mod live {
             // SAFETY: as above; the module object and its vtable are the game's, and the two
             // functions read from the vtable are inside the title's code.
             unsafe {
-                let module: extern "system" fn(u32) -> *mut c_void =
+                let module: extern "win64" fn(u32) -> *mut c_void =
                     std::mem::transmute(self.code(MODULE.rva));
-                let make: extern "system" fn(u32, *mut u32, u32) -> *mut u32 =
+                let make: extern "win64" fn(u32, *mut u32, u32) -> *mut u32 =
                     std::mem::transmute(self.code(MAKE_INDEX.rva));
                 let module = module(raw.type_id) as usize;
                 if module == 0 {
@@ -459,8 +459,8 @@ mod live {
                 let find_fn: usize = read(vtable + MODULE_FIND)
                     .filter(|&p| inside(p))
                     .ok_or("the game's streaming module is not as expected")?;
-                let uses64: extern "system" fn(*mut c_void) -> u8 = std::mem::transmute(hash64_fn);
-                let find: extern "system" fn(*mut c_void, *mut u32, *const Key) -> () =
+                let uses64: extern "win64" fn(*mut c_void) -> u8 = std::mem::transmute(hash64_fn);
+                let find: extern "win64" fn(*mut c_void, *mut u32, *const Key) -> () =
                     std::mem::transmute(find_fn);
                 let key = if uses64(module as *mut c_void) != 0 {
                     Key {
@@ -492,7 +492,7 @@ mod live {
         fn loaded(&mut self, slot: Slot) -> bool {
             // SAFETY: as above. Anything but a plain no is a yes.
             unsafe {
-                let is_loaded: extern "system" fn(u32) -> u8 =
+                let is_loaded: extern "win64" fn(u32) -> u8 =
                     std::mem::transmute(self.code(IS_LOADED.rva));
                 is_loaded(slot) != 0
             }
@@ -501,9 +501,9 @@ mod live {
         fn replace(&mut self, slot: Slot, raw: &Raw) -> Result<(), &'static str> {
             // SAFETY: as above.
             unsafe {
-                let set: extern "system" fn(*mut u32, u32) =
+                let set: extern "win64" fn(*mut u32, u32) =
                     std::mem::transmute(self.code(SET_HANDLE.rva));
-                let flag: extern "system" fn(u32, u8) =
+                let flag: extern "win64" fn(u32, u8) =
                     std::mem::transmute(self.code(SET_RESOURCE.rva));
                 let mut index = slot;
                 set(&mut index, u32::from(raw.index));

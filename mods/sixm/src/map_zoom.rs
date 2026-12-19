@@ -41,7 +41,7 @@ const ZOOM_AT: usize = 0x314;
 const MOST_AT: usize = 0x3A0;
 const LEAST_AT: usize = 0x3A4;
 
-type SetZoom = extern "system" fn(usize, f32, u64, u64, u64) -> u64;
+type SetZoom = extern "win64" fn(usize, f32, u64, u64, u64) -> u64;
 
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static UNDO: Mutex<Option<Hooked>> = Mutex::new(None);
@@ -49,7 +49,7 @@ static STOPPED: AtomicBool = AtomicBool::new(false);
 /// The last zoom, least and most seen, as their bits; 0 before the first.
 static SEEN: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 
-extern "system" fn on_zoom(view: usize, zoom: f32, a: u64, b: u64, c: u64) -> u64 {
+extern "win64" fn on_zoom(view: usize, zoom: f32, a: u64, b: u64, c: u64) -> u64 {
     // SAFETY: the trampoline runs the title's function; set before the entry jumps here.
     let title: SetZoom = unsafe { std::mem::transmute(TRAMPOLINE.load(Acquire)) };
     let r = title(view, zoom, a, b, c);

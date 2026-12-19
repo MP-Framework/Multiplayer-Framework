@@ -337,9 +337,9 @@ unsafe fn seen(event: *mut u8) {
 }
 
 /// The peek as the native calls it: `rax` is handed back whole.
-extern "system" fn peek(channel: u32, event: *mut u8) -> u64 {
+extern "win64" fn peek(channel: u32, event: *mut u8) -> u64 {
     // SAFETY: set before the call was pointed here.
-    let original: extern "system" fn(u32, *mut u8) -> u64 =
+    let original: extern "win64" fn(u32, *mut u8) -> u64 =
         unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
     let got = original(channel, event);
     if got & 0xFF != 0 && !event.is_null() && channel == CHANNEL && HOOKED.load(Ordering::Acquire) {
@@ -349,8 +349,8 @@ extern "system" fn peek(channel: u32, event: *mut u8) -> u64 {
     got
 }
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn VirtualAlloc(at: *const std::ffi::c_void, len: usize, kind: u32, protect: u32) -> *mut u8;
     fn FlushInstructionCache(process: isize, at: *const u8, len: usize) -> i32;
 }

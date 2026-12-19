@@ -155,8 +155,8 @@ const OFF_VEH_LIGHTS_ENTRY_COUNT: usize = 0x6C;
 struct GuidWords([u64; 2]);
 
 #[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn ReadProcessMemory(
         process: isize,
         at: *const u8,
@@ -224,9 +224,9 @@ fn read_lights_component(veh: Guid) -> Option<(u8, u32)> {
         // SAFETY: exact PE stamp and entry bytes for both functions verified above;
         // runs under the native lock with every memory read checked via ReadProcessMemory.
         unsafe {
-            let resolve: extern "system" fn(*const GuidWords) -> usize =
+            let resolve: extern "win64" fn(*const GuidWords) -> usize =
                 std::mem::transmute(base.checked_add(RESOLVE_VEH)?);
-            let get_comp: extern "system" fn(u32) -> usize =
+            let get_comp: extern "win64" fn(u32) -> usize =
                 std::mem::transmute(base.checked_add(GET_LIGHTS_COMP)?);
             let entity = resolve(&words);
             if entity < 0x10000 || read_bytes::<1>(entity.checked_add(OFF_ENTITY_TYPE)?)? != [2] {

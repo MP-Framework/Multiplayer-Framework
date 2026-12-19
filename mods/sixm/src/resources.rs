@@ -3524,7 +3524,11 @@ impl Runtime {
         let hidden = self.shared.borrow().pad_hidden.values().fold(0, |all, b| all | b);
         if hidden != self.pad_hidden {
             self.pad_hidden = hidden;
-            match crate::rig::title_hook::hide(hidden) {
+            #[cfg(not(windows))]
+            let held: Result<(), String> = Err("keeping buttons from the game needs the Windows title hook".into());
+            #[cfg(windows)]
+            let held = crate::rig::title_hook::hide(hidden);
+            match held {
                 Ok(()) => m.log(&format!("input: gamepad buttons kept from the game: {hidden:#06x}")),
                 Err(e) => m.log(&format!("input: cannot keep gamepad buttons from the game: {e}")),
             }

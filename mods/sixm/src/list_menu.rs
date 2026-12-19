@@ -92,9 +92,9 @@ fn with_entry<T>(label: u32, f: impl FnOnce(&AtomicUsize) -> T) -> Option<T> {
     // SAFETY: every function was checked against its bytes for this build;
     // the entry is the game's, read and written under its own lock.
     unsafe {
-        let lock: extern "system" fn(usize) = std::mem::transmute(base + LOCK.rva);
-        let unlock: extern "system" fn(usize) = std::mem::transmute(base + UNLOCK.rva);
-        let find: extern "system" fn(*mut u64, u32, bool, usize) -> usize = std::mem::transmute(base + FIND_ENTRY.rva);
+        let lock: extern "win64" fn(usize) = std::mem::transmute(base + LOCK.rva);
+        let unlock: extern "win64" fn(usize) = std::mem::transmute(base + UNLOCK.rva);
+        let find: extern "win64" fn(*mut u64, u32, bool, usize) -> usize = std::mem::transmute(base + FIND_ENTRY.rva);
         let tl = text_lock(base);
         lock(tl);
         let mut selector = ANY_TABLE;

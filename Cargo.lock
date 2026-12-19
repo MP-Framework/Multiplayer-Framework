@@ -3828,6 +3828,7 @@ dependencies = [
  "cpal",
  "larp-mod-api",
  "larp-net",
+ "libc",
  "mlua",
  "nnnoiseless",
  "opus-pure",

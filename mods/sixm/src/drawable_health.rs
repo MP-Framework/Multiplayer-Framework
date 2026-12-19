@@ -65,8 +65,8 @@ static MOVEMENTS: Pool = Pool {
 
 const LONGEST: usize = 16;
 
-#[link(name = "kernel32")]
-unsafe extern "system" {
+#[cfg_attr(windows, link(name = "kernel32"))]
+unsafe extern "win64" {
     fn ReadProcessMemory(h: isize, src: *const u8, dst: *mut u8, len: usize, copied: *mut usize) -> i32;
 }
 

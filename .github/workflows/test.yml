@@ -192,6 +192,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test (the server's keys)
         run: cargo test -p larp-net --lib -- keyfile identity tls
+      # sixm builds for Linux too (PengVIn, docs/players/linux-pengvin.md): its platform layer's tests,
+      # linked for real, so a Windows-only call in shared code fails here.
+      - name: Test (sixm's Linux platform layer)
+        run: "cargo test --locked -p sixm --lib -- platform::"
 
   # Server databases on PostgreSQL ([database] url), against a real one.
   postgres:

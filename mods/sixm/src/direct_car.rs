@@ -24,6 +24,7 @@ use larp_mod_api::Guid;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect,
 };
@@ -75,13 +76,13 @@ fn register(car: usize) -> bool {
             let head = ((pool + 0x20) as *const u64).read() as u32;
             // Keep a margin: the title's own creations take from it too.
             if head == EMPTY_LIST || used.saturating_add(16) >= capacity { return false; }
-            let thread_of: extern "system" fn(u32) -> usize = std::mem::transmute(base + THREAD_OF);
+            let thread_of: extern "win64" fn(u32) -> usize = std::mem::transmute(base + THREAD_OF);
             let thread = thread_of(tid);
             if thread == 0 || !crate::pool::readable(thread + THREAD_STATE, 4) || !crate::pool::readable(thread + THREAD_OWNER, 8) { return false; }
             if ((thread + THREAD_STATE) as *const u32).read() == 7 { return false; }
             let owner = ((thread + THREAD_OWNER) as *const usize).read();
             if owner == 0 || !crate::pool::readable(owner, 8) { return false; }
-            let f: extern "system" fn(usize, u32, u32, u64, usize, u8) = std::mem::transmute(base + REGISTER);
+            let f: extern "win64" fn(usize, u32, u32, u64, usize, u8) = std::mem::transmute(base + REGISTER);
             f(car, 1, 1, 0, owner, 0);
             true
         }
@@ -194,7 +195,10 @@ fn stubs() -> Option<&'static Stubs> {
     static STUBS: OnceLock<Option<Stubs>> = OnceLock::new();
     STUBS.get_or_init(|| {
         // SAFETY: a fresh private allocation: one page of code, one of data.
+        #[cfg(windows)]
         let mem = unsafe { VirtualAlloc(std::ptr::null(), 0x2000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) } as usize;
+        #[cfg(not(windows))]
+        let mem = crate::platform::alloc_pages(2).unwrap_or(0);
         if mem == 0 { return None; }
         let (code, data) = (mem, mem + 0x1000);
         let counter = data;
@@ -224,9 +228,14 @@ fn stubs() -> Option<&'static Stubs> {
         c.extend([0xB0, 0x01, 0xC3]); // mov al, 1; ret
         // SAFETY: `code` is this allocation's first page, writable now.
         unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), code as *mut u8, c.len()); }
-        let mut old = 0u32;
-        // SAFETY: the code page of our own allocation.
-        if unsafe { VirtualProtect(code as *const _, 0x1000, PAGE_EXECUTE_READ, &mut old) } == 0 { return None; }
+        #[cfg(windows)]
+        {
+            let mut old = 0u32;
+            // SAFETY: the code page of our own allocation.
+            if unsafe { VirtualProtect(code as *const _, 0x1000, PAGE_EXECUTE_READ, &mut old) } == 0 { return None; }
+        }
+        #[cfg(not(windows))]
+        if !crate::platform::make_executable(code) { return None; }
         let failure = code;
         Some(Stubs { success, failure, wanted, ring })
     }).as_ref()
@@ -475,7 +484,7 @@ pub(crate) fn submit(key: Option<crate::puppets::VehicleKey>, model: u64, at: [f
     // SAFETY: the entry's code was checked (available); the request and
     // descriptors are read during the call and copied into the queue.
     let id = unsafe {
-        let f: extern "system" fn(*mut Request, *const u64, *mut u32) -> u32 = std::mem::transmute(base + SUBMIT);
+        let f: extern "win64" fn(*mut Request, *const u64, *mut u32) -> u32 = std::mem::transmute(base + SUBMIT);
         f(&mut r, callbacks.as_ptr(), &mut status)
     };
     let queued = status == QUEUED && id != u32::MAX;
@@ -669,9 +678,9 @@ mod tests {
         let s = stubs().expect("stubs");
         // SAFETY: calling our own stubs as the title would.
         unsafe {
-            let ok: extern "system" fn(u32, usize) = std::mem::transmute(s.success);
-            let no: extern "system" fn(u32) = std::mem::transmute(s.failure);
-            let wanted: extern "system" fn(u32) -> u8 = std::mem::transmute(s.wanted);
+            let ok: extern "win64" fn(u32, usize) = std::mem::transmute(s.success);
+            let no: extern "win64" fn(u32) = std::mem::transmute(s.failure);
+            let wanted: extern "win64" fn(u32) -> u8 = std::mem::transmute(s.wanted);
             ok(41, 0xABCD_0000);
             no(42);
             assert_eq!(wanted(43), 1);

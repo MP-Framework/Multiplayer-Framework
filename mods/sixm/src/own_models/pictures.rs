@@ -247,8 +247,8 @@ fn make(base: usize, p: &Pixels, index: u32) -> Result<Receipt, &'static str> {
     let zero = Aligned([0; 16]);
     let pic = &p.picture;
     let rd = [pic.rgba.as_ptr() as u64, pic.rgba.len() as u64, 0, 0, 0, 0];
-    type Fill = extern "system" fn(*mut u8,u32,u32,u32,u32,u32,u32,u32,u32);
-    type Make = extern "system" fn(u64,*const u8,u32,u32,*const u64,u32,u32,*const u8,usize,usize)->usize;
+    type Fill = extern "win64" fn(*mut u8,u32,u32,u32,u32,u32,u32,u32,u32);
+    type Make = extern "win64" fn(u64,*const u8,u32,u32,*const u64,u32,u32,*const u8,usize,usize)->usize;
     // SAFETY: both entry prefixes and the signed jump target checked this tick
     // under the native lock. The measured ABI copies the pixels before return.
     let fill: Fill = unsafe { std::mem::transmute(base + FILL) };

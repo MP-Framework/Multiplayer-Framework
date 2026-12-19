@@ -84,7 +84,7 @@ fn sample() -> Option<Apps> { None }
 #[cfg(windows)]
 fn sample() -> Option<Apps> {
     use std::sync::OnceLock;
-    unsafe extern "system" {
+    unsafe extern "win64" {
         fn ReadProcessMemory(process: isize, at: *const u8, out: *mut u8, size: usize, got: *mut usize) -> i32;
     }
     fn copy(at: usize, out: &mut [u8]) -> Option<()> {

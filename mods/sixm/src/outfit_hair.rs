@@ -60,7 +60,7 @@ pub(crate) fn hair_keys(ped:Guid)->Option<HairKeys> {
         // SAFETY: same guarded leaf and numeric handle as active_variants;
         // caller holds the native lock for this entire read.
         let component=unsafe{
-            let get:extern "system" fn(u32)->usize=std::mem::transmute(b+super::APPEARANCE);
+            let get:extern "win64" fn(u32)->usize=std::mem::transmute(b+super::APPEARANCE);
             get(handle)
         };
         if component==0 || read::<u32>(component.checked_add(0x154)?)?==0 {return None;}

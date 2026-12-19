@@ -33,7 +33,7 @@ struct Provider {
     methods: *const [usize; 4],
     text: *const std::ffi::c_char,
 }
-extern "system" fn provided(this: *const Provider, _: u64) -> *const std::ffi::c_char {
+extern "win64" fn provided(this: *const Provider, _: u64) -> *const std::ffi::c_char {
     // SAFETY: the title calls it with the provider `label` gave it.
     unsafe { (*this).text }
 }

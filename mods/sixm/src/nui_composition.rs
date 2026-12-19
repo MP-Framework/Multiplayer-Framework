@@ -15,11 +15,11 @@ mod menu_assets;
 
 static IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sixm-nui-composition.dll"));
 const CAP: usize = 64 * 1024;
-type Abi = unsafe extern "system" fn() -> u32;
-type Start = unsafe extern "system" fn(isize) -> u64;
-type Send = unsafe extern "system" fn(u64, *const u8, usize) -> bool;
-type Poll = unsafe extern "system" fn(u64, *mut u8, usize) -> isize;
-type Stop = unsafe extern "system" fn(u64) -> bool;
+type Abi = unsafe extern "win64" fn() -> u32;
+type Start = unsafe extern "win64" fn(isize) -> u64;
+type Send = unsafe extern "win64" fn(u64, *const u8, usize) -> bool;
+type Poll = unsafe extern "win64" fn(u64, *mut u8, usize) -> isize;
+type Stop = unsafe extern "win64" fn(u64) -> bool;
 
 struct Module(usize);
 // No HWNDs or Rust-owned data cross the ABI. Exports use synchronized queues.
