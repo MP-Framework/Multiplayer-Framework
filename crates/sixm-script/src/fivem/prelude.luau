@@ -794,7 +794,12 @@ if SIDE_SERVER then
         local p = sixm_players()[i + 1]
         return if p then tostring(p.id) else nil
     end
+    -- Players joining, not in yet (`playerConnecting`), by the `source` they
+    -- have until then: as FiveM's, above 0xFFFF.
+    local JOINING, joining = 0x10000, {}
     local function who(id)
+        local j = joining[tonumber(id) or -1]
+        if j then return j.p end
         local n = player_id(id)
         return if n then sixm_player(n) else nil
     end
@@ -805,7 +810,8 @@ if SIDE_SERVER then
     function GetPlayerIdentifiers(id)
         local p = who(id)
         if not p then return {} end
-        local out = { "license:" .. p.key }
+        -- A guest who is joining has no proven key yet.
+        local out = if p.key then { "license:" .. p.key } else {}
         -- A player signed in with Fluxer also has their account id, as `player(id).fluxer.id`
         -- gives it: the form `ban` takes. Only digits, as there.
         local account = p.fluxer
@@ -902,7 +908,75 @@ if SIDE_SERVER then
     function SetGameType() end
     function SetMapName() end
 
-    sixm_on("player_joined", function(p) run("playerJoining", p.id, tostring(p.id)) end)
+    -- FiveM's `playerConnecting(name, setKickReason, deferrals)`, from sixm's
+    -- `player_connecting`: CancelEvent, or `deferrals.done(why)`, refuses them.
+    -- Each handler has its own deferrals: the join waits for every handler
+    -- that deferred, and any one's refusal refuses it.
+    local sixm_connecting = connecting
+    if sixm_connecting then
+        sixm_on("player_connecting", function(c)
+            local list = handlers.playerConnecting
+            if not list then return end
+            local src = JOINING + c.join
+            local p = { name = c.name, key = c.key, fluxer = if c.fluxer then { id = c.fluxer } else nil }
+            -- Kept until the attempt ends (`player_joined` or
+            -- `player_connecting_failed`): `source` stays theirs meanwhile.
+            joining[src] = { p = p }
+            local reason, held, over, refused = nil, false, false, nil
+            -- Handlers deferred and not done yet; `starting` while they are
+            -- being called, so one's early `done` can't let the join go.
+            local waiting, starting = 0, true
+            local function finish(why)
+                if over then return end
+                if why then
+                    over = true
+                    if held then sixm_connecting.done(c, why) else refused = why end
+                elseif waiting == 0 and not starting then
+                    over = true
+                    if held then sixm_connecting.done(c) end
+                end
+            end
+            local outer = cancelled
+            cancelled = false
+            for _, entry in table.clone(list) do
+                local deferred, finished = false, false
+                local deferrals = {}
+                function deferrals.defer()
+                    if deferred or finished or over then return end
+                    deferred, waiting = true, waiting + 1
+                    if not held then held = sixm_connecting.hold(c) end
+                end
+                -- The joining game shows no words or cards from the server yet.
+                function deferrals.update() end
+                function deferrals.presentCard() end
+                function deferrals.handover() end
+                function deferrals.done(why)
+                    if finished then return end
+                    finished = true
+                    if deferred then waiting -= 1 end
+                    why = if why ~= nil and why ~= false then tostring(why) else nil
+                    if why or deferred then finish(why) end
+                end
+                spawn("playerConnecting", src, entry.f, c.name, function(r) reason = tostring(r) end, deferrals)
+            end
+            starting = false
+            local cancel = cancelled
+            cancelled = outer
+            if cancel then finish(reason or "Connection rejected") end
+            finish(nil)
+            if refused then return false, refused end
+            return nil
+        end)
+        sixm_on("player_connecting_failed", function(n)
+            joining[JOINING + (tonumber(n) or 0)] = nil
+        end)
+    end
+    sixm_on("player_joined", function(p)
+        -- `oldID` is the `source` they had while joining.
+        local old = if p.join then JOINING + p.join else p.id
+        joining[old] = nil
+        run("playerJoining", p.id, tostring(old))
+    end)
     -- Why they went, in the words FiveM's scripts look for.
     local DROPPED = { quit = "Exiting", crashed = "Game crashed", timeout = "Timed out", kicked = "Kicked",
         stopped = "Server shutting down" }

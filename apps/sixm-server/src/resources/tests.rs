@@ -33,7 +33,7 @@ fn player_queue_budget_is_bounded_and_released() {
 fn one_players_full_queue_still_serves_another() {
     let (player_queue, warnings) = PlayerQueueBudget::new();
     let (tx, rx) = mpsc::channel();
-    let scripts = ToThread { tx, player_queue, pending_wanted: Mutex::default() };
+    let scripts = ToThread { tx, player_queue, pending_wanted: Mutex::default(), connecting: Default::default(), admitted: Default::default() };
     let name = "chat:message";
     let args = vec![json!("hello")];
     let charge = event_queue_bytes(name, &args);
@@ -53,6 +53,37 @@ fn one_players_full_queue_still_serves_another() {
     drop(rx);
     scripts.session_command(2, 3, "closed".into());
     assert_eq!(scripts.player_queue.charges().total, 0);
+}
+
+/// A join turned away at the scripts' queue was never seen there: its end
+/// is not told. One that got in is told once.
+#[test]
+fn only_joins_the_thread_took_have_their_end_told() {
+    let (player_queue, _) = PlayerQueueBudget::new();
+    let (tx, rx) = mpsc::channel();
+    let scripts = ToThread { tx, player_queue, pending_wanted: Mutex::default(), connecting: Default::default(), admitted: Default::default() };
+    let who = |attempt| larp_net::server::Joining { attempt, name: "p".into(), key: None, fluxer: None };
+    let mut answers = Vec::new();
+    for n in 1..=connecting::MOST_QUEUED as u32 + 1 {
+        let (verdict, answer) = tokio::sync::oneshot::channel();
+        scripts.connecting(who(n), verdict);
+        answers.push(answer);
+    }
+    let busy = answers.pop().unwrap().try_recv();
+    assert_eq!(busy, Ok(Err(connecting::BUSY.into())), "the queue is full");
+    let queued: Vec<_> = rx.try_iter().collect();
+    assert_eq!(queued.len(), connecting::MOST_QUEUED);
+    scripts.connect_ended(connecting::MOST_QUEUED as u32 + 1);
+    assert!(rx.try_recv().is_err(), "never taken: no end told");
+    scripts.connect_ended(1);
+    assert!(matches!(rx.try_recv(), Ok(In::ConnectEnded(1))));
+    scripts.connect_ended(1);
+    assert!(rx.try_recv().is_err(), "told once");
+    let p = larp_net::PlayerInfo { id: 5, name: "p".into(), key: "k5".into(), fluxer: None };
+    scripts.joined_after(&p, Some(2));
+    assert!(matches!(rx.try_recv(), Ok(In::Joined(_, Some(2)))));
+    scripts.joined_after(&p, Some(999));
+    assert!(matches!(rx.try_recv(), Ok(In::Joined(_, None))), "a join the thread never had has no number");
 }
 
 #[test]
@@ -3638,4 +3669,128 @@ fn a_private_player_data_key_reaches_only_its_owner() {
     d.close();
     drop(r);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Resources decide who comes in: a native one with `player_connecting`
+/// (refusing, or holding until `connecting.done`), and a FiveM one with
+/// `playerConnecting` (CancelEvent and deferrals), together on one server.
+#[test]
+fn resources_decide_who_comes_in() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let options = ServerOptions { bind: "127.0.0.1:0".parse().unwrap(), max_players: 8, ..Default::default() };
+    let server = rt.block_on(start(options, |_| {})).unwrap();
+    /// A folder this test made, new, and so may remove.
+    struct Own(std::path::PathBuf);
+    impl Drop for Own {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let own = {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let path = std::env::temp_dir().join(format!("sixm-connecting-{}-{nanos}", std::process::id()));
+        // `create_dir` fails on a folder that is there: that one isn't ours.
+        std::fs::create_dir(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        Own(path)
+    };
+    let dir = own.0.clone();
+    for d in ["gate", "fxgate"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("gate/resource.toml"), r#"server_scripts = ["server.luau"]"#).unwrap();
+    std::fs::write(
+        dir.join("gate/server.luau"),
+        r#"on("player_connecting", function(p)
+            if p.name == "mallory" then return false, "not on the list" end
+            if p.name == "bob" then
+                connecting.hold(p)
+                set_timeout(300, function() connecting.done(p) end)
+            end
+        end)"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("fxgate/fxmanifest.lua"), "fx_version 'cerulean'\ngame 'gta5'\nserver_script 'server.lua'").unwrap();
+    std::fs::write(
+        dir.join("fxgate/server.lua"),
+        r#"local seen = {}
+        AddEventHandler('playerConnecting', function(name, setKickReason, deferrals)
+            local src = source
+            seen[name] = src
+            print('connecting ' .. name .. ' ' .. #GetPlayerIdentifiers(src) .. ' ' .. tostring(GetPlayerName(src)) .. ' ' .. tostring(src > 65535))
+            if name == 'eve' then setKickReason('eve is banned'); CancelEvent(); return end
+            if name == 'carol' then
+                deferrals.defer()
+                Wait(200)
+                deferrals.done('carol must wait for tomorrow')
+            elseif name == 'dave' or name == 'frank' or name == 'gina' then
+                deferrals.defer()
+                Wait(if name == 'dave' then 200 else 50)
+                deferrals.done()
+            end
+        end)
+        -- A second handler: its deferral is its own, and the join waits for it.
+        AddEventHandler('playerConnecting', function(name, _, deferrals)
+            if name ~= 'frank' and name ~= 'gina' then return end
+            deferrals.defer()
+            Wait(400)
+            if name == 'frank' then deferrals.done('frank failed the second check') else deferrals.done() end
+        end)
+        AddEventHandler('playerJoining', function(old)
+            local name = GetPlayerName(source)
+            print('joining ' .. name .. ' was ' .. tostring(tonumber(old) > 65535) .. ' same ' .. tostring(tonumber(old) == seen[name]))
+        end)"#,
+    )
+    .unwrap();
+    let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let l = lines.clone();
+    let host = Resources::start(&server, dir.clone(), Admins::default(), move |line| l.lock().unwrap().push(line));
+    let addr = server.addr.to_string();
+    let join = |name: &str| Client::connect(&addr, name, Identity::generate().unwrap()).unwrap();
+    let outcome = |c: &Client| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            for e in c.events() {
+                if let Event::Refused(why) = e {
+                    return Err(why);
+                }
+            }
+            if c.view().id.is_some() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Err("no answer".into())
+    };
+    let alice = join("alice");
+    assert_eq!(outcome(&alice), Ok(()));
+    let mallory = join("mallory");
+    assert_eq!(outcome(&mallory), Err("not on the list".into()));
+    let bob = join("bob");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(bob.view().id.is_none(), "bob is held");
+    assert_eq!(outcome(&bob), Ok(()));
+    let eve = join("eve");
+    assert_eq!(outcome(&eve), Err("eve is banned".into()));
+    let carol = join("carol");
+    assert_eq!(outcome(&carol), Err("carol must wait for tomorrow".into()));
+    let dave = join("dave");
+    assert_eq!(outcome(&dave), Ok(()));
+    // One handler done doesn't end another's check.
+    let frank = join("frank");
+    assert_eq!(outcome(&frank), Err("frank failed the second check".into()));
+    let gina = join("gina");
+    std::thread::sleep(Duration::from_millis(250));
+    assert!(gina.view().id.is_none(), "gina waits for the second handler");
+    assert_eq!(outcome(&gina), Ok(()));
+    assert_eq!(server.players().len(), 4);
+    std::thread::sleep(Duration::from_millis(200));
+    let said = lines.lock().unwrap().join("\n");
+    assert!(said.contains("connecting alice 1 alice true"), "{said}");
+    // Their `oldID` is the very `source` they had while joining, held or not.
+    for name in ["alice", "dave", "gina"] {
+        assert!(said.contains(&format!("joining {name} was true same true")), "{said}");
+    }
+    assert!(said.contains("[gate] refused \"mallory\" joining"), "{said}");
+    drop((alice, mallory, bob, eve, carol, dave, frank, gina));
+    drop((host, own));
 }
