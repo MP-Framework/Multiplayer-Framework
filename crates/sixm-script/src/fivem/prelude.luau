@@ -1622,6 +1622,84 @@ do
         end
     end
 
+    -- Animations on the player's own character, with sixm's anim: the clip
+    -- loads by itself, so a dictionary is always ready. Asked about and
+    -- stopped by its names, as sixm plays it: a clip still loading is not
+    -- the one playing.
+    local sixm_anim = anim
+    if sixm_anim then
+        function RequestAnimDict() end
+        function RemoveAnimDict() end
+        function HasAnimDictLoaded() return true end
+        function DoesAnimDictExist(dict) return raw_type(dict) == "string" and dict ~= "" end
+        -- FiveM's flag 1 loops; without it the clip plays once. A duration
+        -- above 0 is the most it runs. Upper-body (16) and moving (32) clips
+        -- take the whole body here: the player stands while it plays.
+        function TaskPlayAnim(ped, dict, clip, _, _, duration, flag)
+            if not mine(ped, "TaskPlayAnim") then return end
+            local opts = { mode = if bit32.btest(math.floor(tonumber(flag) or 0), 1) then "loop" else "once" }
+            local ms = math.floor(tonumber(duration) or -1)
+            if ms > 0 then opts.duration = math.min(ms, 600000) end
+            -- A name sixm can't take is a clip that doesn't play, as on FiveM.
+            local ok, why = pcall(sixm_anim.play, tostring(dict), tostring(clip), opts)
+            if not ok then sixm_print(`TaskPlayAnim: {why}`) end
+        end
+        local function blend_of(b) return math.clamp(tonumber(b) or 1, 0, 10) end
+        function StopAnimTask(ped, dict, clip, blend)
+            if not mine(ped, "StopAnimTask") then return end
+            if sixm_anim.is then
+                sixm_anim.stop(blend_of(blend), tostring(dict), tostring(clip))
+            end
+        end
+        function ClearPedTasks(ped) if mine(ped, "ClearPedTasks") then sixm_anim.stop(1) end end
+        function ClearPedSecondaryTask(ped) if mine(ped, "ClearPedSecondaryTask") then sixm_anim.stop(1) end end
+        function ClearPedTasksImmediately(ped) if mine(ped, "ClearPedTasksImmediately") then sixm_anim.stop(0) end end
+        function IsEntityPlayingAnim(ped, dict, clip)
+            if not mine(ped, "IsEntityPlayingAnim") or not sixm_anim.is then return false end
+            return sixm_anim.is(tostring(dict), tostring(clip)) == "playing"
+        end
+    end
+
+    -- The screen fading to black and back, with sixm's own cover, answered
+    -- from the cover as it is drawn: one that could not be drawn, or that
+    -- lifted by itself, is not black.
+    local sixm_screen = screen
+    if sixm_screen and sixm_screen.fade and sixm_screen.faded then
+        local said = false
+        local function to(level, ms)
+            ms = math.clamp(math.floor(tonumber(ms) or 0), 0, 10000)
+            if not sixm_screen.fade(level, ms) and level > 0 and not said then
+                said = true
+                sixm_print("DoScreenFadeOut: this game can't draw the cover now, the screen stays as it is")
+            end
+        end
+        function DoScreenFadeOut(ms) to(1, ms) end
+        function DoScreenFadeIn(ms) to(0, ms) end
+        function IsScreenFadedOut() local a = sixm_screen.faded() return a >= 1 end
+        function IsScreenFadedIn() local a = sixm_screen.faded() return a <= 0 end
+        function IsScreenFadingOut() local a, going = sixm_screen.faded() return a < 1 and going > a end
+        function IsScreenFadingIn() local a, going = sixm_screen.faded() return a > 0 and going < a end
+    end
+
+    -- The player's own wanted level, with sixm's wanted.
+    local sixm_wanted = wanted
+    if sixm_wanted then
+        local function me(player) return tonumber(player) == PlayerId() end
+        function GetPlayerWantedLevel(player) return if me(player) then sixm_wanted.get() or 0 else 0 end
+        function SetPlayerWantedLevel(player, level)
+            if me(player) then sixm_wanted.set(math.clamp(math.floor(tonumber(level) or 0), 0, 6)) end
+        end
+        SetPlayerWantedLevelNoDrop = SetPlayerWantedLevel
+        -- sixm sets it at once.
+        function SetPlayerWantedLevelNow() end
+        function ClearPlayerWantedLevel(player) if me(player) then sixm_wanted.clear() end end
+        function SetMaxWantedLevel(level) sixm_wanted.set_max(math.clamp(math.floor(tonumber(level) or 6), 0, 6)) end
+    end
+
+    -- The game's loading screen is sixm's to close: nothing to do.
+    function ShutdownLoadingScreen() end
+    function ShutdownLoadingScreenNui() end
+
     -- The waypoint as FiveM's scripts find it: the first blip of sprite 8.
     local WAYPOINT = 0x7ffffff8
     local sixm_waypoint, blip_exists, remove_blip = waypoint, game.DoesBlipExist, game.RemoveBlip
