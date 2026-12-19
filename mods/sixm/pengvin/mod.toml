@@ -1,0 +1,5 @@
+name = "MP Framework"
+description = "Multiplayer for the free-roam world: join MP Framework servers from PengVIn."
+author = "MP Framework"
+library = "libsixm.so"
+abi = "1.1"

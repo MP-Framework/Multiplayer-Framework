@@ -8,7 +8,8 @@ Check the [install notes](../../mods/sixm/INSTALL.txt) for runner limits.
 
 On Linux, players report VODKA under Proton working with no extra flags:
 put both DLLs in the runner's mods folder as on Windows. Tell us on the
-issue tracker if your runner or distribution behaves differently.
+issue tracker if your runner or distribution behaves differently. For PengVIn, which runs the
+game natively on Linux, there is an experimental build: see [Linux with PengVIn](linux-pengvin.md).
 
 ## Install once, one way
 

@@ -12,6 +12,7 @@ Pick what you want to do. MP Framework is independent and is not affiliated with
 - [Troubleshooting](players/troubleshooting.md): Find the cause of common problems and report one.
 - [PS5 guide](ps5/README.md) ([Español](ps5/README.es.md), [Português](ps5/README.pt.md)): Get the one PS5 file, send it and join.
 - [Privacy](players/privacy.md): What is sent, what stays local and what you can turn off.
+- [Linux with PengVIn](players/linux-pengvin.md): The experimental native Linux build, its install and its limits.
 - [Testing a pull request](players/test-builds.md): Install a test build, try it and go back to the release.
 
 ## Host

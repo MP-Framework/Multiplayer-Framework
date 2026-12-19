@@ -20,12 +20,12 @@ jobs:
   # scripts keep looking for `test`. Half the wait of one runner doing it all in a row.
   test:
     if: always()
-    needs: [changes, linux, build, unit]
+    needs: [changes, linux, build, unit, pengvin]
     runs-on: ubuntu-latest
     steps:
       - name: Every blocking job passed
         run: |
-          echo 'rust=${{ needs.changes.outputs.rust }} build=${{ needs.build.result }} unit=${{ needs.unit.result }}'
+          echo 'rust=${{ needs.changes.outputs.rust }} build=${{ needs.build.result }} unit=${{ needs.unit.result }} pengvin=${{ needs.pengvin.result }}'
           [ '${{ needs.changes.result }}' = success ] || exit 1
           # The docs check runs in linux; a docs-only change leans on it.
           [ '${{ needs.linux.result }}' = success ] || exit 1
@@ -33,7 +33,7 @@ jobs:
           if [ '${{ github.event.pull_request.draft }}' = true ]; then echo 'Draft: not tested yet.'; exit 1; fi
           # A docs-only change has nothing for the Rust jobs to test; the linux job still checks the docs.
           [ '${{ needs.changes.outputs.rust }}' = false ] && exit 0
-          [ '${{ needs.build.result }}' = success ] && [ '${{ needs.unit.result }}' = success ]
+          [ '${{ needs.build.result }}' = success ] && [ '${{ needs.unit.result }}' = success ] && [ '${{ needs.pengvin.result }}' = success ]
 
   # Decides what a run has to do. The Windows runners are the queue: a draft waits for
   # ready_for_review, and a change that only touches docs skips the Rust jobs.
@@ -196,6 +196,32 @@ jobs:
       # linked for real, so a Windows-only call in shared code fails here.
       - name: Test (sixm's Linux platform layer)
         run: "cargo test --locked -p sixm --lib -- platform::"
+
+  # The game mod for PengVIn (a native Linux runner): libsixm.so. Linked with -z defs, so a Windows
+  # call left undefined fails here and not in a player's dlopen (docs/players/linux-pengvin.md).
+  pengvin:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Test (the Linux platform layer and the PengVIn entry)
+        run: "cargo test --locked -p sixm --lib -- platform:: pengvin::"
+      - name: Build libsixm.so
+        run: cargo build --locked --release -p sixm
+      - name: Exports the PengVIn entry; needs nothing but the system's libraries
+        run: bash tools/check_pengvin_so.sh target/release/libsixm.so
+      - name: Pack for PengVIn
+        run: bash tools/pack_pengvin.sh target/release/libsixm.so "$RUNNER_TEMP/pengvin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mp-framework-pengvin-linux-x64
+          path: ${{ runner.temp }}/pengvin/mp-framework-pengvin-linux-x64.tar.gz
+          retention-days: 7
 
   # Server databases on PostgreSQL ([database] url), against a real one.
   postgres:

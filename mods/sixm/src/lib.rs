@@ -25,6 +25,8 @@ use larp_mod_api::{Guid, Mod, Vector3, game};
 mod own_models;
 #[cfg(not(windows))]
 mod platform;
+#[cfg(not(windows))]
+mod pengvin;
 /// Own model files need the Windows title hooks; off on Linux for now.
 #[cfg(not(windows))]
 mod own_models {

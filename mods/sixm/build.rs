@@ -10,6 +10,13 @@ fn main() {
         println!("cargo:rustc-link-lib=ole32");
         println!("cargo:rustc-link-lib=cfgmgr32");
     }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        // PengVIn dlopens us RTLD_NOW: a symbol left undefined would fail the
+        // load on a player's machine, so fail the link here instead (-z defs).
+        // -Bsymbolic: our Win32 stand-ins (platform::win32) bind to ours.
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-z,defs");
+        println!("cargo:rustc-cdylib-link-arg=-Wl,-Bsymbolic");
+    }
     println!("cargo:rerun-if-env-changed=SIXM_NUI_HOST_EXE");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     println!("cargo:rerun-if-env-changed=SIXM_COMPOSITION_DLL");

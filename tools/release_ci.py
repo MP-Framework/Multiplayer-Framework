@@ -162,7 +162,8 @@ def check(tag, build):
     if os.path.exists(elf):
         want['sixm-bridge-ps5.elf'] = sha(open(elf, 'rb').read())
     # And the Linux server, when it was built.
-    for name in ('sixm-server-linux-x64.tar.gz', 'sixm-server-linux-x86_64'):
+    # And the PengVIn mod for Linux players, when it was built.
+    for name in ('sixm-server-linux-x64.tar.gz', 'sixm-server-linux-x86_64', 'mp-framework-pengvin-linux-x64.tar.gz'):
         if os.path.exists(os.path.join(OUT, name)):
             want[name] = sha(open(os.path.join(OUT, name), 'rb').read())
     ok('the checksum list is right', sums == want, ', '.join(sorted(set(sums) ^ set(want))) or 'a hash differs')
