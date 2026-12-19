@@ -88,6 +88,10 @@ fn start(mods: PathBuf) -> Result<bool, String> {
     let (base, index) = loop {
         if crate::EXISTING_API_HOST.load(Ordering::Acquire) {
             tracing::info!("host: existing mod API v4 runner owns SixM initialization; no bridge title hooks installed");
+            // The fault guard needs no hook: it stands with any runner.
+            if let Some(base) = find_image(stamp, size) {
+                crate::title_fault::install(base);
+            }
             return Ok(false);
         }
         if let Some(base) = find_image(stamp, size) {
@@ -101,6 +105,7 @@ fn start(mods: PathBuf) -> Result<bool, String> {
         std::thread::sleep(Duration::from_millis(20));
     };
     tracing::info!(tls_index=index, "host: executable title image found at {base:#x}");
+    crate::title_fault::install(base);
     crate::hooks::TLS_INDEX.store(index, Ordering::Relaxed);
     // SAFETY: set before `mods` reads it, on the only thread of ours.
     unsafe { std::env::set_var("LARP_MODS", &mods) };

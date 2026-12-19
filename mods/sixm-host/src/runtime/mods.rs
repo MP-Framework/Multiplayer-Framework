@@ -870,7 +870,7 @@ fn run_command(id: &str, line: &str) {
                 .collect();
             drop(m);
             lines(&all);
-            ok(&format!("{} mods; tick {}", all.len(), TICK_COUNT.load(Ordering::Relaxed)));
+            ok(&format!("{} mods; tick {}; target-scan faults guarded {}", all.len(), TICK_COUNT.load(Ordering::Relaxed), crate::title_fault::caught()));
         }
         "reload" => {
             let ids: Vec<(u32, PathBuf)> = mods()

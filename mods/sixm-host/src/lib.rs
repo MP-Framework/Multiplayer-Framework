@@ -6,6 +6,8 @@
 mod guard;
 #[path = "runtime/mods.rs"]
 mod mods;
+#[path = "runtime/title_fault.rs"]
+mod title_fault;
 #[path = "runtime/world.rs"]
 mod world;
 mod host;
