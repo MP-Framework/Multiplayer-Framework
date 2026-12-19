@@ -1,20 +1,12 @@
-//! Ghost cars: the game's traffic that moves with nobody in it.
+//! Diagnostics for moving, unoccupied cars. Never claim or dispose of an ambient entity.
 //!
-//! Far from the player most of the game's moving traffic is empty: it gets
-//! drivers as it comes within about 70-100 m. A car that is still empty and
-//! moving within [`NEAR`] for [`FOR`] never got one, and shows as a car
-//! driving itself. It is taken away in the game that has it. It is never
-//! shared either: only traffic with a driver is (see `npcs`).
+//! A seat can be empty while the game still has work referring to its car.
+//! Neither an occupancy snapshot nor a delay gives us ownership of that lifetime.
+//! The population system continues to manage the car; this observer only reports it.
 //!
-//! Ideas and numbers from SixMP's research notes (sixmp.online, "driverless
-//! cars", CC BY 4.0, title 1.0.2.1); no code from there.
-//!
-//! Taking a car away is not free of risk (#732): the title keeps per-car seat
-//! reservations, keyed by the car's attachment chain, that people about to get
-//! in post to a job a frame later, and it crashed reading them right after a
-//! ghost car was taken. So a car that is due goes only when [`refusal`] finds
-//! nothing against it at that moment, and at most [`MOST_PER_LOOK`] a look.
-use std::collections::HashMap;
+//! Timing from SixMP research notes (sixmp.online, "driverless cars", CC BY 4.0;
+//! title 1.0.2.1). No code from there.
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use larp_mod_api::Guid;
@@ -30,68 +22,8 @@ pub(crate) const MOVING: f32 = 2.0;
 /// car again: one look after a gap says nothing about the time between.
 pub(crate) const GAP: Duration = Duration::from_secs(2);
 
-/// Ghost cars taken away in one look at most: a burst of removals in one tick
-/// came just before every crash in #732.
-pub(crate) const MOST_PER_LOOK: usize = 1;
-/// Nobody may be this close to a car that is taken away (m).
-pub(crate) const KEEP_CLEAR: f32 = 8.0;
-/// People this close are asked whether they are getting into a vehicle (any
-/// one: see [`anyone_getting_in`]), and cars this close whether they hang on
-/// it (m).
-pub(crate) const LOOK_AROUND: f32 = 30.0;
-
-/// What the game said about a due ghost car and what is around it, read just
-/// before it would go; `None` where a read failed.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Around {
-    /// The model is a car (not a trailer, train, bike, boat or aircraft).
-    pub is_car: Option<bool>,
-    /// It hangs on something (towed, carried, a trailer's load).
-    pub attached: Option<bool>,
-    /// Another vehicle hangs on it (a trailer, a towed car).
-    pub towing: Option<bool>,
-    /// Someone within [`LOOK_AROUND`] is getting into a vehicle, this one or
-    /// any other (or on the way to).
-    pub entering: Option<bool>,
-    /// The closest person, the player too (m); infinite with nobody near.
-    pub nearest_person: Option<f32>,
-}
-
-/// Why a due ghost car must stay, or None when it may go. Unread is never
-/// proof: every read must answer that nothing holds on to the car.
-pub(crate) fn refusal(a: &Around) -> Option<&'static str> {
-    if a.is_car != Some(true) {
-        return Some("not a plain car (or its kind unread)");
-    }
-    if a.attached != Some(false) {
-        return Some("attached to something (or unread)");
-    }
-    if a.towing != Some(false) {
-        return Some("another vehicle is attached to it (or unread)");
-    }
-    if a.entering != Some(false) {
-        return Some("someone is getting in (or unread)");
-    }
-    if !a.nearest_person.is_some_and(|d| d > KEEP_CLEAR) {
-        return Some("someone is close to it (or unread)");
-    }
-    None
-}
-
-/// Whether anyone near a due car is getting into a vehicle, from each one's
-/// IS_PED_GETTING_INTO_A_VEHICLE read (None: the read failed). Any unread one
-/// leaves it unread, so the car stays. Which vehicle they are getting into is
-/// not asked: GET_VEHICLE_PED_IS_ENTERING on other people faulted in this
-/// build (an access violation at title+0x2146676, live 2026-12-19) and, once
-/// blocked, left every car unread. Anyone getting into anything near keeps
-/// the car: the safe side for #732.
-pub(crate) fn anyone_getting_in(reads: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
-    let mut any = false;
-    for r in reads {
-        any |= r?;
-    }
-    Some(any)
-}
+/// At most one new observation per look. This limits log traffic, not entity work.
+const REPORTS_PER_LOOK: usize = 1;
 
 /// A speed read (m/s) that counts as moving; NaN never does.
 pub(crate) fn moving(speed: f32) -> bool {
@@ -121,40 +53,38 @@ pub(crate) fn eligible(r: &Reads) -> bool {
         && r.driver_free == Some(true)
 }
 
-/// Since when each car near us has been empty and moving.
+/// Cars read as empty and moving, and which have already been reported this visit.
 #[derive(Default)]
 pub(crate) struct Watch {
     since: HashMap<Guid, Instant>,
+    reported: HashSet<Guid>,
     last: Option<Instant>,
 }
 
 impl Watch {
-    /// One look at the cars near the player: those empty and moving, and
-    /// nothing else. Returns the ones that have been so for [`FOR`], longest
-    /// first; a car that stopped, got someone in or left the area starts
-    /// again. A returned car stays due until [`Watch::done`] says it was
-    /// taken or refused.
-    pub(crate) fn look(&mut self, empty_moving: impl IntoIterator<Item = Guid>, now: Instant) -> Vec<Guid> {
-        let seen: Vec<Guid> = empty_moving.into_iter().collect();
+    /// Return recently qualified handles for diagnostics. A result is not authority
+    /// to claim, move, hide, release or delete a vehicle.
+    pub(crate) fn observe(&mut self, candidates: impl IntoIterator<Item = Guid>, now: Instant) -> Vec<Guid> {
+        let seen: HashSet<Guid> = candidates.into_iter().collect();
         if self.last.is_none_or(|last| now.saturating_duration_since(last) > GAP) {
             self.since.clear();
+            self.reported.clear();
         }
         self.last = Some(now);
         self.since.retain(|g, _| seen.contains(g));
-        let mut ghosts = Vec::new();
+        self.reported.retain(|g| seen.contains(g));
+        let mut due = Vec::new();
         for g in seen {
             let since = *self.since.entry(g).or_insert(now);
-            if now.saturating_duration_since(since) >= FOR {
-                ghosts.push((since, g));
+            if !self.reported.contains(&g) && now.saturating_duration_since(since) >= FOR {
+                due.push((since, g));
             }
         }
-        ghosts.sort_by_key(|&(since, g)| (since, g.high, g.low));
-        ghosts.into_iter().map(|(_, g)| g).collect()
-    }
-
-    /// `car` was taken away or refused: it starts again from 0.
-    pub(crate) fn done(&mut self, car: Guid) {
-        self.since.remove(&car);
+        due.sort_unstable_by_key(|&(since, g)| (since, g.high, g.low));
+        due.into_iter().take(REPORTS_PER_LOOK).map(|(_,g)| {
+            self.reported.insert(g);
+            g
+        }).collect()
     }
 }
 
@@ -163,14 +93,8 @@ mod tests {
     use super::*;
     fn g(n: u64) -> Guid { Guid { low: n, high: 1 } }
 
-    /// Looks every second from `from` to `to` (s) with `cars`; what came out,
-    /// each taken at once.
     fn looks(w: &mut Watch, t: Instant, from: u64, to: u64, cars: &[Guid]) -> Vec<Guid> {
-        (from..=to).flat_map(|s| {
-            let due = w.look(cars.iter().copied(), t + Duration::from_secs(s));
-            for &g in &due { w.done(g); }
-            due
-        }).collect()
+        (from..=to).flat_map(|s| w.observe(cars.iter().copied(), t + Duration::from_secs(s))).collect()
     }
 
     #[test]
@@ -236,66 +160,16 @@ mod tests {
         assert!(!moving(f32::NAN) && !moving(f32::INFINITY) && !moving(MOVING) && moving(MOVING + 0.1));
     }
 
-    fn clear() -> Around {
-        Around { is_car: Some(true), attached: Some(false), towing: Some(false), entering: Some(false), nearest_person: Some(f32::INFINITY) }
-    }
-
     #[test]
-    fn only_a_car_nothing_holds_on_to_may_go() {
-        assert_eq!(refusal(&clear()), None);
-        assert_eq!(refusal(&Around { nearest_person: Some(KEEP_CLEAR + 0.5), ..clear() }), None);
-        let refused = |change: fn(&mut Around)| { let mut a = clear(); change(&mut a); refusal(&a).is_some() };
-        assert!(refused(|a| a.is_car = None));
-        assert!(refused(|a| a.is_car = Some(false)));
-        assert!(refused(|a| a.attached = None));
-        assert!(refused(|a| a.attached = Some(true)));
-        assert!(refused(|a| a.towing = None));
-        assert!(refused(|a| a.towing = Some(true)));
-        assert!(refused(|a| a.entering = None));
-        assert!(refused(|a| a.entering = Some(true)));
-        assert!(refused(|a| a.nearest_person = None));
-        assert!(refused(|a| a.nearest_person = Some(KEEP_CLEAR)));
-        assert!(refused(|a| a.nearest_person = Some(1.0)));
-        assert!(refused(|a| a.nearest_person = Some(f32::NAN)));
-    }
-
-    #[test]
-    fn anyone_getting_in_anything_near_keeps_the_car() {
-        assert_eq!(anyone_getting_in([]), Some(false));
-        assert_eq!(anyone_getting_in([Some(false), Some(false)]), Some(false));
-        assert_eq!(anyone_getting_in([Some(false), Some(true)]), Some(true));
-        // One failed read leaves it unread, whatever the others said.
-        assert_eq!(anyone_getting_in([Some(false), None]), None);
-        assert_eq!(anyone_getting_in([None, Some(true)]), None);
-        // Nobody near: the car may go (if nothing else holds on to it).
-        let a = Around { entering: anyone_getting_in([]), ..clear() };
-        assert_eq!(refusal(&a), None);
-        let a = Around { entering: anyone_getting_in([Some(true)]), ..clear() };
-        assert_eq!(refusal(&a), Some("someone is getting in (or unread)"));
-    }
-
-    #[test]
-    fn the_first_reason_is_given() {
-        let a = Around { is_car: Some(true), attached: Some(true), towing: None, entering: Some(true), nearest_person: Some(0.0) };
-        assert_eq!(refusal(&a), Some("attached to something (or unread)"));
-    }
-
-    #[test]
-    fn a_due_car_not_taken_stays_due() {
+    fn a_report_is_bounded_and_never_repeated_while_the_car_stays() {
         let mut w = Watch::default();
         let t = Instant::now();
-        let at = |s: u64| t + Duration::from_secs(s);
-        for s in 0..6 { assert!(w.look([g(1)], at(s)).is_empty()); }
-        w.look([g(2)].into_iter().chain([g(1)]), at(5));
-        // 1 is due; 2 joined later. One taken per look: 1 waits for its turn.
-        assert_eq!(w.look([g(1), g(2)], at(6)), vec![g(1)]);
-        for s in 7..=10 { assert_eq!(w.look([g(1), g(2)], at(s)), vec![g(1)]); }
-        // Both due, the longest first.
-        assert_eq!(w.look([g(2), g(1)], at(11)), vec![g(1), g(2)]);
-        w.done(g(1));
-        assert_eq!(w.look([g(2), g(1)], at(12)), vec![g(2)]);
-        // A refused one starts again from 0.
-        w.done(g(2));
-        assert!(w.look([g(2), g(1)], at(13)).is_empty());
+        let both = [g(2), g(1), g(1)];
+        assert!(looks(&mut w, t, 0, 5, &both).is_empty());
+        assert_eq!(w.observe(both, t + Duration::from_secs(6)), [g(1)]);
+        assert_eq!(w.observe(both, t + Duration::from_secs(7)), [g(2)]);
+        assert!(looks(&mut w, t, 8, 18, &both).is_empty());
+        assert!(looks(&mut w, t, 19, 19, &[g(2)]).is_empty());
+        assert_eq!(looks(&mut w, t, 20, 26, &both), [g(1)]);
     }
 }
